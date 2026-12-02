@@ -30,6 +30,7 @@ filemanager \- index files by MD5 checksum and report duplicates across filesyst
 .OP \-\-exclude\-prefix list
 .OP \-\-min\-duplicates n
 .OP \-\-keep\-path\-prefix dir
+.OP \-\-removed\-log file
 .OP \-\-dirA path
 .OP \-\-dirB path
 .OP \-\-regex
@@ -235,6 +236,26 @@ Prints its settings and their origins before doing anything, then
 This is the only action that sets
 .RB ` "PRAGMA journal_mode=WAL" ',
 so a database that has never been audited is still in rollback-journal mode.
+.IP
+With
+.BR \-\-removed\-log ,
+the audit walks nothing.
+It reads the output of a removal script from
+.BR report\-duplicates ,
+one
+.RB ` "removed \(aq...\(aq" '
+line of
+.B rm \-v
+for each file removed, and decodes each path from the quoting that
+.B rm
+used.
+For each path that is gone, it removes the row.
+A line that does not parse, a file that still exists, and a path that cannot be
+examined each count as a failure, and the row stays.
+A path with no row is counted as
+.BR "not recorded" ,
+which is not a failure, so the same log can be given twice.
+.B Exits 3 if anything failed.
 .TP
 .B verify\-db
 Rehash recorded files and compare each against the
@@ -402,6 +423,23 @@ files hold it.
 \(em 2 means a file and at least one other like it, so
 .B \-\-min\-duplicates 3
 returns groups of three.
+.TP
+.BI \-\-removed\-log " file"
+.B audit\-db
+only: read the output of a removal script from
+.IR file ,
+or from standard input when
+.I file
+is
+.BR \- ,
+and remove the rows of the files it removed; see
+.B audit\-db
+above.
+It cannot be combined with
+.B \-\-exclude\-prefix
+or
+.BR \-\-prune\-missing\-dirs ,
+which belong to the full audit.
 .TP
 .BI \-\-keep\-path\-prefix " dir"
 .B report\-duplicates
@@ -704,13 +742,15 @@ filemanager \-\-threads 8 \-\-db\-path /var/lib/filemanager/home2.db \e
 .EE
 .PP
 Write a script that keeps the copy under the organized tree and removes the
-others, read it, run it, and keep what it removed:
+others, read it, run it, and remove the rows of the files it removed:
 .PP
 .EX
 filemanager \-\-db\-path /var/lib/filemanager/home2.db report\-duplicates \e
     \-\-keep\-path\-prefix /mnt/attached/RAID5/01/Video/BEST > remove.sh
 less remove.sh
 bash remove.sh > removed.log
+filemanager \-\-db\-path /var/lib/filemanager/home2.db audit\-db \e
+    \-\-removed\-log removed.log
 .EE
 .PP
 Report only groups of three or more identical files, then remove a subtree's

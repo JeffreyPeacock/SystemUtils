@@ -16,8 +16,9 @@ filemanager - index files by MD5 checksum and report duplicates across filesyste
 ```
 filemanager [--version] [--help]
 filemanager action [path] [--db-path path] [--threads n] [--prefix prefix]
-    [--exclude-prefix list] [--min-duplicates n] [--keep-path-prefix dir] [--dirA
-    path] [--dirB path] [--regex] [--dry-run] [--prune-missing-dirs]
+    [--exclude-prefix list] [--min-duplicates n] [--keep-path-prefix dir]
+    [--removed-log file] [--dirA path] [--dirB path] [--regex] [--dry-run]
+    [--prune-missing-dirs]
 ```
 
 ## DESCRIPTION
@@ -141,6 +142,14 @@ require *path*.
   journal_mode=WAL`, so a database that has never been audited is still in
   rollback-journal mode.
 
+  With **--removed-log**, the audit walks nothing. It reads the output of a removal
+  script from **report-duplicates**, one `removed '...'` line of **rm -v** for each file
+  removed, and decodes each path from the quoting that **rm** used. For each path that
+  is gone, it removes the row. A line that does not parse, a file that still exists, and
+  a path that cannot be examined each count as a failure, and the row stays. A path with
+  no row is counted as **not recorded**, which is not a failure, so the same log can be
+  given twice. **Exits 3 if anything failed.**
+
 - **verify-db**
 
   Rehash recorded files and compare each against the **stored** checksum, reporting
@@ -241,6 +250,13 @@ require *path*.
   **report-duplicates** only: report a checksum only when at least *n* files hold it.
   **Default: 2**. **It counts copies, not copies beyond the first** — 2 means a file and
   at least one other like it, so **--min-duplicates 3** returns groups of three.
+
+- **--removed-log** *file*
+
+  **audit-db** only: read the output of a removal script from *file*, or from standard
+  input when *file* is **-**, and remove the rows of the files it removed; see
+  **audit-db** above. It cannot be combined with **--exclude-prefix** or
+  **--prune-missing-dirs**, which belong to the full audit.
 
 - **--keep-path-prefix** *dir*
 
@@ -470,13 +486,15 @@ filemanager --threads 8 --db-path /var/lib/filemanager/home2.db \
 ```
 
 Write a script that keeps the copy under the organized tree and removes the others, read
-it, run it, and keep what it removed:
+it, run it, and remove the rows of the files it removed:
 
 ```
 filemanager --db-path /var/lib/filemanager/home2.db report-duplicates \
     --keep-path-prefix /mnt/attached/RAID5/01/Video/BEST > remove.sh
 less remove.sh
 bash remove.sh > removed.log
+filemanager --db-path /var/lib/filemanager/home2.db audit-db \
+    --removed-log removed.log
 ```
 
 Report only groups of three or more identical files, then remove a subtree's records:

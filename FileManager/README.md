@@ -54,6 +54,8 @@ python src/main.py --threads 8 --db-path /path/to/db.db scan /dir/one,/dir/two
 python src/main.py --db-path /path/to/db.db report-duplicates \
     --keep-path-prefix /mnt/organized > remove.sh
 bash remove.sh > removed.log
+# Then remove the rows of the files the script removed.
+python src/main.py --db-path /path/to/db.db audit-db --removed-log removed.log
 python src/main.py --db-path /path/to/db.db report-duplicate-sizes
 python src/main.py --db-path /path/to/db.db report-prefix-count --prefix /mnt/x
 
