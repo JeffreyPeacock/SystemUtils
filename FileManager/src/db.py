@@ -375,6 +375,11 @@ def find_duplicates_with_min_count(db_path, min_count=2):
 
     Returns:
         dict: keys are MD5 checksums, values are lists of paths sharing it.
+            Each list is sorted by path, in byte order, and callers may rely on
+            that: the removal script keeps "the first file in the group" (#86).
+            SQLite's default BINARY collation compares the stored UTF-8 bytes,
+            and every stored path is valid UTF-8 (#83), so this is also the
+            order Python's `sorted()` gives the same strings.
     """
     # One row per (checksum, path), rather than GROUP_CONCAT joined server-side.
     #
@@ -392,7 +397,7 @@ def find_duplicates_with_min_count(db_path, min_count=2):
             SELECT md5sum FROM files
             GROUP BY md5sum HAVING COUNT(*) >= ?
         )
-        ORDER BY md5sum
+        ORDER BY md5sum, path
         ''',
         (min_count,),
         description="find duplicates",
@@ -499,11 +504,13 @@ def find_duplicates_under_prefix(db_path, prefix):
         prefix (str): The leading portion of the path to match.
 
     Returns:
-        dict: keys are MD5 checksums, values are lists of paths sharing it.
+        dict: keys are MD5 checksums, values are lists of paths sharing it,
+            each sorted by path in byte order, as `find_duplicates_with_min_count`
+            guarantees (#86).
     """
     rows = _read_all(
         db_path,
-        "SELECT md5sum, path FROM files WHERE path LIKE ?",
+        "SELECT md5sum, path FROM files WHERE path LIKE ? ORDER BY md5sum, path",
         (f"{prefix}%",),
         description="find duplicates under a prefix",
     )
