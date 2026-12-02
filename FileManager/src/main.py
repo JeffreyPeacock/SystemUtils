@@ -34,6 +34,7 @@ from src.removal import (
     NO_PREFIX_WARNING, ScriptTally, comment_path, group_lines,
     script_closing, script_preamble,
 )
+from src.removed_log import audit_removed_log
 from src.utils import display_path, report_settings
 from src.version import NAME, TIME_FORMAT, describe, one_line
 
@@ -53,6 +54,7 @@ def usage():
         [--prefix <prefix>] [--dirA <dirA>] [--dirB <dirB>] [--min-duplicates <min_duplicates>]
         [--exclude-prefix <exclude_prefix>] [--regex] [--dry-run]
         [--prune-missing-dirs] [--keep-path-prefix <prefix>]
+        [--removed-log <file>]
 
     Actions:
         scan                Scan a comma-separated list of directories or files.
@@ -68,6 +70,8 @@ def usage():
         audit-db            Re-verify every recorded path. Drops rows for files
                             that no longer exist and rehashes those that changed.
                             Use --dry-run first: this action deletes rows.
+                            With --removed-log, it checks only the files that
+                            a removal script from report-duplicates removed.
         verify-db           Rehash recorded files and compare against the STORED
                             checksum, reporting every mismatch. This is the only
                             action that can detect silent corruption: scan and
@@ -134,6 +138,12 @@ def usage():
                             audit-db only: also remove rows whose parent directory
                             is gone. Off by default, because that is what an
                             unmounted volume looks like.
+        --removed-log       audit-db only: read the output of a removal script
+                            (the `removed '<path>'` lines of rm -v) from this
+                            file, or from stdin for `-`. For each path that is
+                            gone, remove its row. Walks nothing else. A line
+                            that does not parse, or a file that still exists,
+                            is a failure and exits 3.
         --keep-path-prefix  report-duplicates only: in each group, keep a file
                             under this directory and remove the others. Whole
                             path components: /mnt/a/01 does not match /mnt/a/010.
@@ -149,6 +159,7 @@ def usage():
         python main.py verify-db --db-path /path/to/db --threads 8
         python main.py verify-db --db-path /path/to/db --prefix /mnt/backup
         python main.py audit-db --db-path /path/to/db --threads 4 --exclude-prefix /exclude/path1,/exclude/path2
+        bash remove.sh | python main.py audit-db --db-path /path/to/db --removed-log -
         python main.py report-duplicates --db-path /path/to/db --keep-path-prefix /mnt/organized > remove.sh
         python main.py report-duplicate-sizes --db-path /path/to/db
         python main.py report-prefix-count --db-path /path/to/db --prefix <prefix>
@@ -355,6 +366,39 @@ def _print_removal_script(db_path, min_duplicates, prefix, keep_prefix):
         print(line)
 
 
+def _audit_removed_log(db_path, args):
+    """`audit-db --removed-log`: the rows of the files a removal script
+    removed, and nothing else (#91).
+
+    The full audit's own options do not apply, so combining them is refused
+    rather than ignored: an operator who gave --exclude-prefix expects it to
+    have an effect.
+    """
+    if args.exclude_prefix or args.prune_missing_dirs:
+        print("Error: --removed-log cannot be combined with --exclude-prefix "
+              "or --prune-missing-dirs")
+        return 1
+    report_settings('audit-db', [
+        ('db_path', db_path, _origin('--db-path')),
+        ('removed_log', args.removed_log, _origin('--removed-log')),
+        ('dry_run', args.dry_run, _origin('--dry-run')),
+    ])
+    if args.removed_log == '-':
+        tally = audit_removed_log(db_path, sys.stdin.buffer, args.dry_run)
+    else:
+        try:
+            handle = open(args.removed_log, 'rb')
+        except OSError as exc:
+            print(f"Error: cannot read the removed log: {exc}")
+            return 1
+        with handle:
+            tally = audit_removed_log(db_path, handle, args.dry_run)
+    print()
+    for line in tally.summary_lines():
+        print(line)
+    return EXIT_INCOMPLETE if tally.failed else 0
+
+
 def _print_verify_summary(tally):
     """The verify report, on stdout beside the other run results (#50)."""
     print()
@@ -474,6 +518,10 @@ def main():
         help='audit-db only: also remove rows whose parent directory is missing'
     )
     parser.add_argument(
+        '--removed-log',
+        help="audit-db only: the output of a removal script, or - for stdin"
+    )
+    parser.add_argument(
         '--keep-path-prefix',
         help='report-duplicates only: keep the copy under this directory'
     )
@@ -586,6 +634,8 @@ def main():
         _print_removal_script(db_path, args.min_duplicates, args.prefix,
                               args.keep_path_prefix)
 
+    elif args.action == 'audit-db' and args.removed_log:
+        return _audit_removed_log(db_path, args)
     elif args.action == 'audit-db':
         exclude_prefixes = args.exclude_prefix.split(',') if args.exclude_prefix else None
         # State what this run was configured to do before it does any of it --
