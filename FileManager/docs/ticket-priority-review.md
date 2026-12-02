@@ -3,12 +3,11 @@
 The SystemUtils project board (#14) on GitHub holds the authoritative detail; this doc is the
 at-a-glance ordering view the board doesn't give cleanly.
 
-**Snapshot:** 2026-12-01 21:23 MST · 9 open · 7 Ready, 2 Backlog
+**Snapshot:** 2026-12-01 21:45 MST · 8 open · 6 Ready, 2 Backlog
 
 |  Pri   | #  |  Status |    Area   | Title | Note |
 |:------:|:--:|:-------:|:---------:|-------|------|
 | **p1** | 85 |  Ready  | Reporting | Epic: report-duplicates writes a removal script<br>that keeps one file per group | Tracking issue: work the children, nothing to build<br>here. Owner, 2026-12-01: Ready at p1 as urgent. The<br>report stays a report and becomes a removal script<br>of `/usr/bin/rm -fv` lines, and its `removed`<br>output feeds audit-db (#91). Children #86-#91. |
-| **p1** | 86 |  Ready  |  Database | Sort the paths in a duplicate group by byte order | Foundation for #87-#89. The query sorts by `md5sum`<br>only, so "the first file in the group" is whatever<br>order SQLite returns, and the file kept can change<br>between runs. |
 | **p1** | 87 |  Ready  | Reporting | Choose the file to keep without a prefix: the<br>original name before a (N) copy, then the first<br>path | The no-prefix rule: keep `<name>.<suffix>` over<br>`<name> (N).<suffix>`, else the first path. Six<br>open points (digits, space, directory, case): the<br>fixer applies the proposals unless the owner<br>changes them. |
 | **p1** | 88 |  Ready  | Reporting | report-duplicates --keep-path-prefix chooses the<br>file to keep | Both primary use cases. Open point, proposal<br>applies: match whole path components, because a<br>plain `startswith` makes `/mnt/a/01` match<br>`/mnt/a/010`. |
 | **p1** | 89 |  Ready  | Reporting | report-duplicates writes a removal script in place<br>of the listing | Changes the output format, so every test of the old<br>listing changes. The whole of stdout must run under<br>bash. Each remove is `/usr/bin/rm -fv`, and its<br>stdout must hold only `removed` lines for #91. |
@@ -21,7 +20,7 @@ at-a-glance ordering view the board doesn't give cleanly.
 
 | Priority | p1 | p2 | p3 | p4 | p5 | — | Total |
 |----------|---:|---:|---:|---:|---:|--:|------:|
-| Open | 7 | 0 | 1 | 1 | 0 | 0 | 9 |
+| Open | 6 | 0 | 1 | 1 | 0 | 0 | 8 |
 
 &nbsp;
 
