@@ -49,8 +49,11 @@ All commands run from this directory.
 # Build or update the database over one or more trees
 python src/main.py --threads 8 --db-path /path/to/db.db scan /dir/one,/dir/two
 
-# Report
-python src/main.py --db-path /path/to/db.db report-duplicates --min-duplicates 2
+# Report the duplicates as a bash removal script that keeps the copy under
+# one directory. Read the KEEP lines before you run it.
+python src/main.py --db-path /path/to/db.db report-duplicates \
+    --keep-path-prefix /mnt/organized > remove.sh
+bash remove.sh > removed.log
 python src/main.py --db-path /path/to/db.db report-duplicate-sizes
 python src/main.py --db-path /path/to/db.db report-prefix-count --prefix /mnt/x
 
@@ -73,7 +76,7 @@ python src/main.py help    # every action and option
 | `scan` | Walk a comma-separated list of directories/files, hash what changed, store it |
 | `check-file` | Hash one file and report whether the database already holds a match |
 | `scan-dir-report` | Scan a directory and report duplicates as it goes |
-| `report-duplicates` | List every duplicate group in the database |
+| `report-duplicates` | Print a bash script that keeps one file of each duplicate group and removes the others with `/usr/bin/rm -fv`; `--keep-path-prefix` chooses the copy to keep |
 | `report-duplicate-sizes` | Estimate the space reclaimable by deleting redundant copies |
 | `report-prefix-count` | Count recorded files under a path prefix |
 | `report-files-for-prefix` | List recorded files under a path prefix |

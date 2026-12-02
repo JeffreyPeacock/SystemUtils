@@ -13,21 +13,26 @@ import logging
 import argparse
 from src.db import (
     AuditCounts,
-    initialize_db, audit_db, get_file_info, get_md5_by_path,
-    scan_and_report_unique_files, remove_record_by_path, remove_records_by_regex,
+    initialize_db, audit_db, find_duplicate_groups, get_file_info,
+    get_md5_by_path, scan_and_report_unique_files, remove_record_by_path,
+    remove_records_by_regex,
 )
 from src.file_ops import (
     scan, check_file, process_file, ScanTally, verify_db,
 )
 from src.reporting import (
-    scan_dir_report, report_duplicates, report_duplicate_sizes,
+    scan_dir_report, report_duplicate_sizes,
     report_prefix_count, compare_directories,
-    # Hoisted out of the report-duplicates and report-files-for-prefix arms to
-    # satisfy #54 requirement 7: the zip importer reopens the archive by its
-    # path, so an import executed mid-run would read whatever .pyz is at that
-    # path *now*, not the one the run started from. A 20-hour scan is long
-    # enough for the file to be replaced under it.
-    report_duplicates_for_prefix, report_files_for_prefix,
+    # Hoisted out of the report-files-for-prefix arm to satisfy #54
+    # requirement 7: the zip importer reopens the archive by its path, so an
+    # import executed mid-run would read whatever .pyz is at that path *now*,
+    # not the one the run started from. A 20-hour scan is long enough for the
+    # file to be replaced under it.
+    report_files_for_prefix,
+)
+from src.removal import (
+    NO_PREFIX_WARNING, ScriptTally, comment_path, group_lines,
+    script_closing, script_preamble,
 )
 from src.utils import display_path, report_settings
 from src.version import NAME, TIME_FORMAT, describe, one_line
@@ -47,13 +52,19 @@ def usage():
         main.py <action> <path> [--db-path <db_path>] [--threads <num_threads>]
         [--prefix <prefix>] [--dirA <dirA>] [--dirB <dirB>] [--min-duplicates <min_duplicates>]
         [--exclude-prefix <exclude_prefix>] [--regex] [--dry-run]
-        [--prune-missing-dirs]
+        [--prune-missing-dirs] [--keep-path-prefix <prefix>]
 
     Actions:
         scan                Scan a comma-separated list of directories or files.
         check-file          Check a file for duplicates.
         scan-dir-report     Scan a directory and report duplicates.
-        report-duplicates   Report all duplicates in the database.
+        report-duplicates   Report every duplicate group as a bash removal
+                            script: for each group, one file to KEEP and one
+                            `/usr/bin/rm -fv` line for each other copy. Redirect
+                            stdout to a file, read the KEEP lines, then run it.
+                            The rm lines of a group run only if the kept file
+                            still has its recorded size. Use --keep-path-prefix
+                            to choose which copy is kept.
         audit-db            Re-verify every recorded path. Drops rows for files
                             that no longer exist and rehashes those that changed.
                             Use --dry-run first: this action deletes rows.
@@ -123,6 +134,12 @@ def usage():
                             audit-db only: also remove rows whose parent directory
                             is gone. Off by default, because that is what an
                             unmounted volume looks like.
+        --keep-path-prefix  report-duplicates only: in each group, keep a file
+                            under this directory and remove the others. Whole
+                            path components: /mnt/a/01 does not match /mnt/a/010.
+                            Without it, the script keeps the first path, or the
+                            original name when the first path is a "(N)" copy,
+                            and a warning is printed.
 
     Examples:
         python main.py scan /path/to/dir1,/path/to/dir2 --db-path /path/to/db --threads 4
@@ -132,6 +149,7 @@ def usage():
         python main.py verify-db --db-path /path/to/db --threads 8
         python main.py verify-db --db-path /path/to/db --prefix /mnt/backup
         python main.py audit-db --db-path /path/to/db --threads 4 --exclude-prefix /exclude/path1,/exclude/path2
+        python main.py report-duplicates --db-path /path/to/db --keep-path-prefix /mnt/organized > remove.sh
         python main.py report-duplicate-sizes --db-path /path/to/db
         python main.py report-prefix-count --db-path /path/to/db --prefix <prefix>
         python main.py remove-record /path/to/file --db-path /path/to/db
@@ -267,7 +285,7 @@ def _database_directory_problem(db_path):
     return None
 
 
-def _print_run_header(action, paths, db_path, threads):
+def _print_run_header(action, paths, db_path, threads, comment=False):
     """Print what this run is, before it does anything (#54 requirement 10).
 
     On **stdout**, for the same reason the scan counts are (#57): a scheduled
@@ -288,7 +306,11 @@ def _print_run_header(action, paths, db_path, threads):
     `help` and `--version` do not reach here: they are questions about the tool
     rather than runs of it, and the build verifies `--version` by grepping its
     output, which a header would sit in front of.
+
+    With `comment`, every line starts with `#`, because the stdout of
+    `report-duplicates` is a bash script (#89).
     """
+    lead = '# ' if comment else ''
     started = datetime.datetime.now().astimezone().strftime(TIME_FORMAT)
     fields = [
         ('started', started),
@@ -299,10 +321,38 @@ def _print_run_header(action, paths, db_path, threads):
         ('threads', str(threads)),
     ]
     width = max(len(label) for label, _ in fields)
-    print(f'{NAME} run')
+    print(f'{lead}{NAME} run')
     for label, value in fields:
-        print(f'{label.ljust(width)} : {value}')
+        print(f'{lead}{label.ljust(width)} : {value}')
+    print(lead.rstrip())
+
+
+def _print_removal_script(db_path, min_duplicates, prefix, keep_prefix):
+    """The body of the removal script that `report-duplicates` prints (#89).
+
+    The whole of stdout is a bash script: the preamble and the commented run
+    header come first, from `main()`. Every line here is a comment, a blank
+    line, or a command. The owner folded this into `report-duplicates` on
+    purpose (2026-12-01): it is still the report, in a form that helps the
+    operator remove the copies.
+    """
+    groups = find_duplicate_groups(db_path, min_duplicates, prefix)
+    print(f"# Found {len(groups)} duplicates")
+    print("# keep-path-prefix : "
+          + (comment_path(keep_prefix) if keep_prefix else "(none given)"))
+    if not keep_prefix:
+        print(f"# {NO_PREFIX_WARNING}")
+        print(NO_PREFIX_WARNING, file=sys.stderr)
     print()
+    tally = ScriptTally()
+    for md5sum, rows in groups.items():
+        # --min-duplicates 1 hands single files to this loop. A group of one
+        # has nothing to remove.
+        if len(rows) > 1:
+            for line in group_lines(md5sum, rows, keep_prefix, tally):
+                print(line)
+    for line in script_closing(tally):
+        print(line)
 
 
 def _print_verify_summary(tally):
@@ -424,6 +474,10 @@ def main():
         help='audit-db only: also remove rows whose parent directory is missing'
     )
     parser.add_argument(
+        '--keep-path-prefix',
+        help='report-duplicates only: keep the copy under this directory'
+    )
+    parser.add_argument(
         '--regex', action='store_true',
         help="Treat remove-record's path as a regex matched against the whole path"
     )
@@ -487,15 +541,24 @@ def main():
     if os.path.isdir(db_path):
         db_path = os.path.join(db_path, 'file_manager.db')
 
+    # The stdout of report-duplicates is a bash script (#89), so the shebang
+    # goes ahead of the header, and every line that is not a command is a
+    # comment.
+    script = args.action == 'report-duplicates'
+    if script:
+        for line in script_preamble():
+            print(line)
+
     # Before initialize_db, which creates the file: the header describes a run
     # that is about to touch something, so it goes out before the first effect.
-    _print_run_header(args.action, args.path, db_path, args.threads)
+    _print_run_header(args.action, args.path, db_path, args.threads,
+                      comment=script)
 
     # After the header, so the log shows which database was meant; before
     # initialize_db, which is the first thing that would fail (#69).
     problem = _database_directory_problem(db_path)
     if problem is not None:
-        print(f"Error: {problem}")
+        print(f"{'# ' if script else ''}Error: {problem}")
         return EXIT_ENVIRONMENT
 
     initialize_db(db_path)
@@ -520,16 +583,8 @@ def main():
         if not scan_dir_report(args.path, db_path, args.threads):
             return EXIT_INCOMPLETE
     elif args.action == 'report-duplicates':
-        if args.prefix:
-            duplicates = report_duplicates_for_prefix(db_path, args.prefix)
-        else:
-            duplicates = report_duplicates(db_path, args.min_duplicates)
-        print(f"Found {len(duplicates)} duplicates")
-        for md5sum, paths in duplicates.items():
-            if len(paths) > 1:
-                print(f"MD5: {md5sum}")
-                for path in paths:
-                    print(f"  {path}")
+        _print_removal_script(db_path, args.min_duplicates, args.prefix,
+                              args.keep_path_prefix)
 
     elif args.action == 'audit-db':
         exclude_prefixes = args.exclude_prefix.split(',') if args.exclude_prefix else None

@@ -16,8 +16,8 @@ filemanager - index files by MD5 checksum and report duplicates across filesyste
 ```
 filemanager [--version] [--help]
 filemanager action [path] [--db-path path] [--threads n] [--prefix prefix]
-    [--exclude-prefix list] [--min-duplicates n] [--dirA path] [--dirB path]
-    [--regex] [--dry-run] [--prune-missing-dirs]
+    [--exclude-prefix list] [--min-duplicates n] [--keep-path-prefix dir] [--dirA
+    path] [--dirB path] [--regex] [--dry-run] [--prune-missing-dirs]
 ```
 
 ## DESCRIPTION
@@ -108,10 +108,22 @@ require *path*.
 
 - **report-duplicates**
 
-  Print every checksum in the database held by at least **--min-duplicates** files, with
-  the paths under each. With **--prefix**, report duplicates only under that prefix —
-  and note that **--min-duplicates** is then not applied, because the two are separate
-  queries.
+  Print a bash script that removes the duplicates: for each checksum held by at least
+  **--min-duplicates** files, one file to keep and a **/usr/bin/rm -fv** line for each
+  other copy. The whole of standard output is the script, so redirect it to a file, read
+  the **KEEP** lines, and then run it. The run header and every other line that is not a
+  command start with **#**. **--keep-path-prefix** chooses the copy to keep; see
+  **Choosing the file to keep** below. With **--prefix**, report duplicates only under
+  that prefix — and note that **--min-duplicates** is then not applied, because the two
+  are separate queries.
+
+  The database can be older than the disk, so the **rm** lines of a group run only if
+  the kept file is still a regular file, not a symbolic link, with the size the database
+  recorded. Otherwise the script removes nothing in that group, writes `SKIPPED: kept
+  file missing or changed: ...` to standard error, and continues. **The script exits 3
+  if it skipped a group.** Its standard output holds only the `removed '...'` lines of
+  **rm -v**. The script sets **LC_ALL=C**, so that output has the same form on every
+  machine.
 
 - **audit-db**
 
@@ -229,6 +241,13 @@ require *path*.
   **report-duplicates** only: report a checksum only when at least *n* files hold it.
   **Default: 2**. **It counts copies, not copies beyond the first** — 2 means a file and
   at least one other like it, so **--min-duplicates 3** returns groups of three.
+
+- **--keep-path-prefix** *dir*
+
+  **report-duplicates** only: in each group, keep a file under *dir* and remove the
+  others. The match is on whole path components, so **/mnt/a/01** does not match
+  **/mnt/a/010**, and a trailing **/** makes no difference. Without it, a warning goes
+  to standard error and into the script, and the default rule chooses.
 
 - **--dirA** *path*\
   **--dirB** *path*
@@ -450,7 +469,17 @@ filemanager --threads 8 --db-path /var/lib/filemanager/home2.db \
     verify-db --prefix /mnt/internal/BACKUP/00
 ```
 
-Report groups of three or more identical files, then remove a subtree's records:
+Write a script that keeps the copy under the organized tree and removes the others, read
+it, run it, and keep what it removed:
+
+```
+filemanager --db-path /var/lib/filemanager/home2.db report-duplicates \
+    --keep-path-prefix /mnt/attached/RAID5/01/Video/BEST > remove.sh
+less remove.sh
+bash remove.sh > removed.log
+```
+
+Report only groups of three or more identical files, then remove a subtree's records:
 
 ```
 filemanager --db-path /var/lib/filemanager/home2.db \
@@ -497,6 +526,20 @@ an **OperationalError** containing "database is locked" and re-raising anything 
 a malformed statement fails immediately rather than a second later.
 
 ## NOTES
+
+### Choosing the file to keep
+
+The paths of a group are sorted by path, in byte order, so the same database gives the
+same script on every run.
+
+Without **--keep-path-prefix**, the script keeps the first path. But if the first path
+has a copy name, *stem* (*N*).*suffix* or *stem*(*N*).*suffix*, and the group holds a
+file named *stem*.*suffix* in any directory, the script keeps that file. *N* is one or
+more digits, the suffix can be empty, and the match is case-sensitive.
+
+With **--keep-path-prefix**, the script keeps a file under the prefix. If two or more
+are under it, the rule above chooses one of them, and the others are removed with the
+rest of the group. If none is under it, the rule above applies to the whole group.
 
 ### Choosing between scan and verify-db
 

@@ -15,6 +15,9 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
+
+from src.utils import is_valid_utf8, shell_quoted
 
 # A name that a file manager or a browser gives to a second copy:
 # `<stem> (N).<suffix>` or `<stem>(N).<suffix>` (#87). Decisions taken when the
@@ -96,3 +99,125 @@ def choose_keep(paths: Sequence[str],
             pool = under
     keep = default_choice(pool)
     return keep, [path for path in paths if path != keep]
+
+
+# -- the removal script (#89, #90) -------------------------------------------
+
+# The remove command, in the owner's form (2026-12-01). The full path avoids an
+# alias or a shell function named `rm`. `-v` prints `removed '<path>'` for each
+# file removed, and `audit-db` reads that output back (#91). `-f` makes a file
+# that is already gone print nothing, so the output lists only what this run
+# removed.
+RM = '/usr/bin/rm -fv'
+
+SKIPPED_EXIT = 3
+
+
+def _plain(path: str) -> bool:
+    """True when `path` can be written between single quotes, or in a comment,
+    exactly as it is: valid UTF-8 (#82) and no control character. A newline in
+    a comment would end the comment, and the rest of the name would run as a
+    command."""
+    return is_valid_utf8(path) and not any(
+        ord(char) < 0x20 or ord(char) == 0x7f for char in path)
+
+
+def shell_word(path: str) -> str:
+    """`path` as one bash word that holds its exact bytes.
+
+    Single quotes, as the owner's example writes them, with a `'` in the name
+    written as `'\\''`. A name that is not plain uses the `$'...'` form of
+    `utils.shell_quoted` (#82).
+    """
+    if _plain(path):
+        return "'" + path.replace("'", "'\\''") + "'"
+    return shell_quoted(path)
+
+
+def comment_path(path: str) -> str:
+    """`path` for a `#` line: as it is when plain, else `$'...'`."""
+    return path if _plain(path) else shell_quoted(path)
+
+
+def rm_line(path: str) -> str:
+    """One remove command. A path that starts with `-` gets `--`, so that rm
+    does not read it as an option. A recorded path is absolute unless the scan
+    was given a relative one, so this is rare."""
+    separator = ' --' if path.startswith('-') else ''
+    return f"{RM}{separator} {shell_word(path)}"
+
+
+@dataclass
+class ScriptTally:
+    """What the script will do, for its closing summary."""
+
+    groups: int = 0
+    to_remove: int = 0
+    bytes_freed: int = 0
+
+
+def group_lines(md5sum: str, rows: Sequence[tuple[str, int]],
+                keep_prefix: str | None, tally: ScriptTally) -> list[str]:
+    """The script lines for one duplicate group.
+
+    `rows` are (path, recorded size), sorted by path (#86). The `rm` lines run
+    only if the kept file is still a regular file, not a symlink, with the size
+    the database recorded (#90). The database can be weeks older than the
+    disk: without this test, a kept file that was moved or deleted after the
+    last scan would leave no copy at all. Size does not prove the contents are
+    the same, but a hash of every kept file would read the whole volume.
+    """
+    sizes = dict(rows)
+    keep, remove = choose_keep([path for path, _ in rows], keep_prefix)
+    tally.groups += 1
+    tally.to_remove += len(remove)
+    tally.bytes_freed += sum(sizes[path] for path in remove)
+    kept = shell_word(keep)
+    lines = [
+        f"#  MD5: {md5sum}",
+        f"#  KEEP: {comment_path(keep)}",
+        f'if [ -f {kept} ] && [ ! -L {kept} ] '
+        f'&& [ "$(stat -c %s -- {kept})" = {sizes[keep]} ]; then',
+    ]
+    lines += [f"  {rm_line(path)}" for path in remove]
+    lines += [
+        "else",
+        f"  printf 'SKIPPED: kept file missing or changed: %s\\n' {kept} >&2",
+        "  skipped=$((skipped + 1))",
+        "fi",
+        "",
+    ]
+    return lines
+
+
+def script_preamble() -> list[str]:
+    """The first lines of the script, before the run header.
+
+    `LC_ALL=C` makes `rm -v` print the English word `removed` and one known
+    quoting form on every machine, so `audit-db` can read the output (#91).
+    """
+    return ['#!/bin/bash', 'export LC_ALL=C', 'skipped=0']
+
+
+NO_PREFIX_WARNING = (
+    "WARNING: no --keep-path-prefix given. In each group the script keeps the "
+    "first path, or the original name when the first path is a '(N)' copy. "
+    "Read the KEEP lines before you run it."
+)
+
+
+def script_closing(tally: ScriptTally) -> list[str]:
+    """The summary, as comments, and the exit status of the script.
+
+    The script exits 3 if any group was skipped, so a caller sees it (#90).
+    """
+    return [
+        f"# groups: {tally.groups}, files kept: {tally.groups}, "
+        f"files to remove: {tally.to_remove}, "
+        f"bytes freed: {tally.bytes_freed}",
+        'if [ "$skipped" -ne 0 ]; then',
+        "  printf 'SKIPPED %d group(s): the kept file is missing or changed "
+        "since the scan\\n' \"$skipped\" >&2",
+        f"  exit {SKIPPED_EXIT}",
+        "fi",
+    ]
