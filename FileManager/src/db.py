@@ -520,6 +520,56 @@ def find_duplicates_under_prefix(db_path, prefix):
     return {md5sum: paths for md5sum, paths in md5_to_paths.items() if len(paths) > 1}
 
 
+def find_duplicate_groups(db_path, min_count=2, prefix=None):
+    """Duplicate groups with the recorded size of each path, for the removal
+    script (#89, #90).
+
+    The same groups as `find_duplicates_with_min_count` (no `prefix`) or
+    `find_duplicates_under_prefix` (with `prefix`, where `min_count` is not
+    applied and a group needs two paths under the prefix), in the same order:
+    by checksum, then by path in byte order (#86). The script needs each size
+    twice: the guard compares the kept file with its recorded size, and the
+    summary adds up the bytes the removal frees.
+
+    Args:
+        db_path (str): The path to the database file.
+        min_count (int): The minimum number of files sharing a checksum.
+        prefix (str | None): Restrict the groups to paths under this prefix.
+
+    Returns:
+        dict: keys are MD5 checksums, values are lists of (path, size).
+    """
+    if prefix:
+        rows = _read_all(
+            db_path,
+            "SELECT md5sum, path, size FROM files WHERE path LIKE ? "
+            "ORDER BY md5sum, path",
+            (f"{prefix}%",),
+            description="find duplicate groups under a prefix",
+        )
+        minimum = 2
+    else:
+        rows = _read_all(
+            db_path,
+            '''
+            SELECT md5sum, path, size FROM files
+            WHERE md5sum IN (
+                SELECT md5sum FROM files
+                GROUP BY md5sum HAVING COUNT(*) >= ?
+            )
+            ORDER BY md5sum, path
+            ''',
+            (min_count,),
+            description="find duplicate groups",
+        )
+        minimum = 1
+    groups: dict[str, list[tuple[str, int]]] = {}
+    for md5sum, path, size in rows:
+        groups.setdefault(md5sum, []).append((path, size))
+    return {md5sum: members for md5sum, members in groups.items()
+            if len(members) >= minimum}
+
+
 def looks_like_a_missing_volume(file_path):
     """True when this path is absent AND so is the directory that held it.
 

@@ -29,6 +29,7 @@ filemanager \- index files by MD5 checksum and report duplicates across filesyst
 .OP \-\-prefix prefix
 .OP \-\-exclude\-prefix list
 .OP \-\-min\-duplicates n
+.OP \-\-keep\-path\-prefix dir
 .OP \-\-dirA path
 .OP \-\-dirB path
 .OP \-\-regex
@@ -170,14 +171,42 @@ Scan one directory and report the duplicates found within it in the same run.
 so that part of it was not scanned.
 .TP
 .B report\-duplicates
-Print every checksum in the database held by at least
+Print a bash script that removes the duplicates: for each checksum held by at
+least
 .B \-\-min\-duplicates
-files, with the paths under each.
+files, one file to keep and a
+.B /usr/bin/rm \-fv
+line for each other copy.
+The whole of standard output is the script, so redirect it to a file, read the
+.B KEEP
+lines, and then run it.
+The run header and every other line that is not a command start with
+.BR # .
+.B \-\-keep\-path\-prefix
+chooses the copy to keep; see
+.B Choosing the file to keep
+below.
 With
 .BR \-\-prefix ,
 report duplicates only under that prefix \(em and note that
 .B \-\-min\-duplicates
 is then not applied, because the two are separate queries.
+.IP
+The database can be older than the disk, so the
+.B rm
+lines of a group run only if the kept file is still a regular file, not a
+symbolic link, with the size the database recorded.
+Otherwise the script removes nothing in that group, writes
+.RB ` "SKIPPED: kept file missing or changed: ..." '
+to standard error, and continues.
+.B The script exits 3 if it skipped a group.
+Its standard output holds only the
+.RB ` "removed \(aq...\(aq" '
+lines of
+.BR "rm \-v" .
+The script sets
+.BR LC_ALL=C ,
+so that output has the same form on every machine.
 .TP
 .B audit\-db
 Re-verify every recorded path: drop rows for files that no longer exist, rehash
@@ -373,6 +402,21 @@ files hold it.
 \(em 2 means a file and at least one other like it, so
 .B \-\-min\-duplicates 3
 returns groups of three.
+.TP
+.BI \-\-keep\-path\-prefix " dir"
+.B report\-duplicates
+only: in each group, keep a file under
+.I dir
+and remove the others.
+The match is on whole path components, so
+.B /mnt/a/01
+does not match
+.BR /mnt/a/010 ,
+and a trailing
+.B /
+makes no difference.
+Without it, a warning goes to standard error and into the script, and the
+default rule chooses.
 .TP
 .BI \-\-dirA " path"
 .TQ
@@ -659,7 +703,18 @@ filemanager \-\-threads 8 \-\-db\-path /var/lib/filemanager/home2.db \e
     verify\-db \-\-prefix /mnt/internal/BACKUP/00
 .EE
 .PP
-Report groups of three or more identical files, then remove a subtree's records:
+Write a script that keeps the copy under the organized tree and removes the
+others, read it, run it, and keep what it removed:
+.PP
+.EX
+filemanager \-\-db\-path /var/lib/filemanager/home2.db report\-duplicates \e
+    \-\-keep\-path\-prefix /mnt/attached/RAID5/01/Video/BEST > remove.sh
+less remove.sh
+bash remove.sh > removed.log
+.EE
+.PP
+Report only groups of three or more identical files, then remove a subtree's
+records:
 .PP
 .EX
 filemanager \-\-db\-path /var/lib/filemanager/home2.db \e
@@ -711,6 +766,30 @@ containing "database is locked" and re-raising anything else, so a malformed
 statement fails immediately rather than a second later.
 .
 .SH NOTES
+.SS Choosing the file to keep
+The paths of a group are sorted by path, in byte order, so the same database
+gives the same script on every run.
+.PP
+Without
+.BR \-\-keep\-path\-prefix ,
+the script keeps the first path.
+But if the first path has a copy name,
+.RI "" stem " (" N ). suffix
+or
+.RI "" stem ( N ). suffix ,
+and the group holds a file named
+.RI "" stem . suffix
+in any directory, the script keeps that file.
+.I N
+is one or more digits, the suffix can be empty, and the match is
+case-sensitive.
+.PP
+With
+.BR \-\-keep\-path\-prefix ,
+the script keeps a file under the prefix.
+If two or more are under it, the rule above chooses one of them, and the others
+are removed with the rest of the group.
+If none is under it, the rule above applies to the whole group.
 .SS Choosing between scan and verify\-db
 They answer different questions and neither substitutes for the other.
 .B scan
