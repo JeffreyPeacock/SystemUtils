@@ -3,13 +3,11 @@
 The SystemUtils project board (#14) on GitHub holds the authoritative detail; this doc is the
 at-a-glance ordering view the board doesn't give cleanly.
 
-**Snapshot:** 2026-12-01 21:45 MST · 8 open · 6 Ready, 2 Backlog
+**Snapshot:** 2026-12-01 21:49 MST · 6 open · 4 Ready, 2 Backlog
 
 |  Pri   | #  |  Status |    Area   | Title | Note |
 |:------:|:--:|:-------:|:---------:|-------|------|
 | **p1** | 85 |  Ready  | Reporting | Epic: report-duplicates writes a removal script<br>that keeps one file per group | Tracking issue: work the children, nothing to build<br>here. Owner, 2026-12-01: Ready at p1 as urgent. The<br>report stays a report and becomes a removal script<br>of `/usr/bin/rm -fv` lines, and its `removed`<br>output feeds audit-db (#91). Children #86-#91. |
-| **p1** | 87 |  Ready  | Reporting | Choose the file to keep without a prefix: the<br>original name before a (N) copy, then the first<br>path | The no-prefix rule: keep `<name>.<suffix>` over<br>`<name> (N).<suffix>`, else the first path. Six<br>open points (digits, space, directory, case): the<br>fixer applies the proposals unless the owner<br>changes them. |
-| **p1** | 88 |  Ready  | Reporting | report-duplicates --keep-path-prefix chooses the<br>file to keep | Both primary use cases. Open point, proposal<br>applies: match whole path components, because a<br>plain `startswith` makes `/mnt/a/01` match<br>`/mnt/a/010`. |
 | **p1** | 89 |  Ready  | Reporting | report-duplicates writes a removal script in place<br>of the listing | Changes the output format, so every test of the old<br>listing changes. The whole of stdout must run under<br>bash. Each remove is `/usr/bin/rm -fv`, and its<br>stdout must hold only `removed` lines for #91. |
 | **p1** | 90 |  Ready  | Reporting | Removal script removes nothing in a group whose<br>kept file is missing or changed | Not in the owner's request: a proposal, moved to<br>Ready with the epic. Without it, a kept file<br>deleted after the last scan means the script<br>removes every copy. The size guard applies unless<br>the owner changes it. |
 | **p1** | 91 |  Ready  |  Database | audit-db reads the rm -v log from a removal script<br>and removes the rows of the files it removed | Closes the loop: audit-db reads the `removed` lines<br>and drops those rows. `rm -v` quotes a name with<br>`'` as `"..."` and a newline as `$'...'`, so<br>`shlex` is not enough. An unparsed line exits 3. |
@@ -20,7 +18,7 @@ at-a-glance ordering view the board doesn't give cleanly.
 
 | Priority | p1 | p2 | p3 | p4 | p5 | — | Total |
 |----------|---:|---:|---:|---:|---:|--:|------:|
-| Open | 6 | 0 | 1 | 1 | 0 | 0 | 8 |
+| Open | 4 | 0 | 1 | 1 | 0 | 0 | 6 |
 
 &nbsp;
 

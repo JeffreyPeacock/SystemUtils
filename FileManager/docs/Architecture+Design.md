@@ -1238,3 +1238,48 @@ workaround until #83 is decided.
   from cron, from `sudo` and by hand, and each has its own locale.
 
 **Related issues:** #82, #83
+
+---
+
+## Which file of a duplicate group to keep (#87, #88)
+
+**Problem.** `report-duplicates` becomes a removal script (#85): in each group
+of files with the same checksum, it keeps one file and removes the others. A
+wrong choice removes the copy that the operator wanted. The rule must give the
+same answer on every run, and the operator must be able to predict it from the
+paths.
+
+**Decision.** `src/removal.py`, `choose_keep(paths, keep_prefix)`, a pure
+function of the paths. It reads neither the database nor the disk, so each case
+of the rule is a test on a list of strings.
+
+- The paths of a group arrive sorted by path in byte order (#86). Before #86
+  the order was the order SQLite returned.
+- Without a keep prefix, keep the first path. But if the first path has a copy
+  name, `<stem> (N).<suffix>`, and the group holds `<stem>.<suffix>`, keep that
+  file. This rule is needed because a space sorts before `.`: `name (1).mp4`
+  comes before `name.mp4`.
+- With `--keep-path-prefix`, keep a file under the prefix. If two or more are
+  under it, the rule above picks one of them, and the others are removed. If
+  none is under it, the rule above applies to the whole group. Both are the
+  owner's decisions (2026-12-01).
+- The prefix matches whole path components: `/mnt/a/01` does not match
+  `/mnt/a/010`.
+
+The owner moved #87 and #88 to Ready without settling the details of the copy
+name. The implementation took the proposals in the tickets: one or more digits,
+an optional space before `(`, the original name in any directory of the group,
+a suffix that is empty or starts with `.`, and an exact, case-sensitive match.
+
+**What was ruled out.**
+
+- *Scan order (row id) or the oldest mtime as "first".* The owner chose byte
+  order, because the operator can predict it from the paths. Copy tools often
+  keep the mtime, so the oldest file is not always the original.
+- *Keep every file under the prefix.* The owner wants one file per group.
+- *Remove nothing in a group with no file under the prefix.* The owner chose
+  the default rule for that group.
+- *A plain string prefix.* It matches a sibling volume whose name starts with
+  the same characters.
+
+**Related issues:** #85, #86, #87, #88
