@@ -1283,3 +1283,46 @@ a suffix that is empty or starts with `.`, and an exact, case-sensitive match.
   the same characters.
 
 **Related issues:** #85, #86, #87, #88
+
+---
+
+## report-duplicates prints a removal script, guarded by the kept file (#89, #90)
+
+**Problem.** The operator uses `report-duplicates` to remove the extra copies
+and get the space back. The listing left each group to be decided and typed by
+hand. A script does that work, but the script is built from the database, and
+the database can be weeks older than the disk.
+
+**Decision.** The whole of stdout is a bash script, and it replaces the
+listing. The owner chose this over an opt-in flag (2026-12-01): the action
+stays a report, in a form that helps the operator remove the copies.
+
+- Line 1 is `#!/bin/bash`, line 2 `export LC_ALL=C`. The run header and every
+  other line that is not a command are `#` comments, so `> remove.sh` gives a
+  file that bash runs.
+- Each other copy is removed with `/usr/bin/rm -fv '<path>'`, the owner's form.
+  The full path avoids an alias. `-v` prints `removed '<path>'` for each file
+  removed, and `audit-db` reads that output (#91). `LC_ALL=C` makes that output
+  the same on every machine.
+- A path reaches `rm` as its exact bytes: single quotes, with `'` written as
+  `'\''`, and the `$'...'` form for a name with a control character. The
+  `KEEP` comment uses the same form, because a newline in a comment would make
+  the rest of the name a command.
+- The `rm` lines of a group run only if the kept file is still a regular file,
+  not a symlink, with the size the database recorded (#90). Otherwise the
+  script removes nothing in that group, writes `SKIPPED` to stderr, and exits 3
+  at the end.
+
+**What was ruled out.**
+
+- *No guard, as in the owner's first example.* A kept file moved or deleted
+  after the last scan would leave no copy at all.
+- *Exists only.* It misses a kept file whose contents changed.
+- *The same MD5.* It proves the contents, but it reads every kept file, and on
+  the video volumes that takes hours. Size catches most changes at the cost of
+  one `stat`.
+- *`[ -f ]` without `[ ! -L ]`.* `-f` follows a symlink. `stat` without `-L`
+  reports the length of the link, so the size test usually catches a symlink
+  too, but not when that length equals the recorded size.
+
+**Related issues:** #85, #89, #90
