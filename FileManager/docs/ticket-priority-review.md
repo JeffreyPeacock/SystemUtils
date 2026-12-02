@@ -3,20 +3,18 @@
 The SystemUtils project board (#14) on GitHub holds the authoritative detail; this doc is the
 at-a-glance ordering view the board doesn't give cleanly.
 
-**Snapshot:** 2026-12-01 21:57 MST · 4 open · 2 Ready, 2 Backlog
+**Snapshot:** 2026-12-01 22:04 MST · 2 open · all in Backlog
 
-|  Pri   | #  |  Status |    Area   | Title | Note |
-|:------:|:--:|:-------:|:---------:|-------|------|
-| **p1** | 85 |  Ready  | Reporting | Epic: report-duplicates writes a removal script<br>that keeps one file per group | Tracking issue: work the children, nothing to build<br>here. Owner, 2026-12-01: Ready at p1 as urgent. The<br>report stays a report and becomes a removal script<br>of `/usr/bin/rm -fv` lines, and its `removed`<br>output feeds audit-db (#91). Children #86-#91. |
-| **p1** | 91 |  Ready  |  Database | audit-db reads the rm -v log from a removal script<br>and removes the rows of the files it removed | Closes the loop: audit-db reads the `removed` lines<br>and drops those rows. `rm -v` quotes a name with<br>`'` as `"..."` and a newline as `$'...'`, so<br>`shlex` is not enough. An unparsed line exits 3. |
-| **p3** | 83 | Backlog |  Database | A file whose name is not valid UTF-8 cannot be<br>recorded: sqlite3 rejects the path | sqlite3 encodes a bound `str` as strict UTF-8, so<br>the path is counted as failed and never indexed. It<br>is reported, not silent, and exits 3. Needs an<br>owner decision on the storage form (BLOB, an<br>escaped text form, or refuse and rename) before any<br>code. Renaming the file with #82's output is the<br>workaround. |
-| **p4** | 53 | Backlog |    GUI    | New utility: a GUI duplicate browser and editor,<br>separate from the CLI scanner | Carries the decision from #11 — the requirements<br>gap was resolved by making the GUI its own<br>application rather than revising the requirement.<br>Carries the defect from #3 as well: the old GUI<br>wrote `PY_VAR3`, the checkbox object, not a path,<br>so its `rm_commands.txt` was never runnable. Build<br>the path logic outside the widget tree this time.<br>Still needs a name and its own `component:` label. |
+|  Pri   | #  |  Status |   Area   | Title | Note |
+|:------:|:--:|:-------:|:--------:|-------|------|
+| **p3** | 83 | Backlog | Database | A file whose name is not valid UTF-8 cannot be<br>recorded: sqlite3 rejects the path | sqlite3 encodes a bound `str` as strict UTF-8, so<br>the path is counted as failed and never indexed. It<br>is reported, not silent, and exits 3. Needs an<br>owner decision on the storage form (BLOB, an<br>escaped text form, or refuse and rename) before any<br>code. Renaming the file with #82's output is the<br>workaround. |
+| **p4** | 53 | Backlog |   GUI    | New utility: a GUI duplicate browser and editor,<br>separate from the CLI scanner | Carries the decision from #11 — the requirements<br>gap was resolved by making the GUI its own<br>application rather than revising the requirement.<br>Carries the defect from #3 as well: the old GUI<br>wrote `PY_VAR3`, the checkbox object, not a path,<br>so its `rm_commands.txt` was never runnable. Build<br>the path logic outside the widget tree this time.<br>Still needs a name and its own `component:` label. |
 
 ## Tally
 
 | Priority | p1 | p2 | p3 | p4 | p5 | — | Total |
 |----------|---:|---:|---:|---:|---:|--:|------:|
-| Open | 2 | 0 | 1 | 1 | 0 | 0 | 4 |
+| Open | 0 | 0 | 1 | 1 | 0 | 0 | 2 |
 
 &nbsp;
 

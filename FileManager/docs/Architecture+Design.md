@@ -1326,3 +1326,43 @@ stays a report, in a form that helps the operator remove the copies.
   too, but not when that length equals the recorded size.
 
 **Related issues:** #85, #89, #90
+
+---
+
+## audit-db reads the rm -v log of a removal script (#91)
+
+**Problem.** After the operator runs a removal script (#89), the database still
+holds a row for each file the script removed. The full `audit-db` finds those
+rows, but it walks every recorded path, and on the video volumes that is
+millions of rows. The script already knows which files it removed: `rm -v`
+prints them.
+
+**Decision.** `audit-db --removed-log <file>` (`-` reads stdin) reads that
+output, decodes each path, and removes the row of each file that is gone. It
+walks nothing else. `src/removed_log.py`.
+
+- `rm -v` writes a name in bash quoting, and the form depends on the name:
+  `'...'`, `"..."` for a name with `'`, and `$'...'` parts for a control
+  character or, under the script's `LC_ALL=C`, for each byte that is not
+  ASCII. The module has its own decoder, tested on the lines coreutils 9.4
+  printed. It returns the exact bytes, decoded with `surrogateescape` as
+  Python decodes a file name.
+- Three outcomes for a listed path. Gone: the row is removed. Still there, or
+  `lstat` failed for a reason other than "not found": a failure, the row stays,
+  and the run exits 3, the same rule as the full audit (#74). No row: counted
+  as `not recorded`, which is not a failure, so the same log can be given
+  twice.
+- A line that does not parse is a failure, never a skip. A skipped line would
+  leave a row for a file that is gone, and nothing would report it.
+
+**What was ruled out.**
+
+- *`shlex`.* It does not read `$'...'`, so every name with a newline or, under
+  `LC_ALL=C`, any non-ASCII byte would fail.
+- *Trust the log and remove each listed row.* A log edited by hand, or from a
+  run in another directory, would remove rows for files that exist. One
+  `lstat` per line prevents that.
+- *Accept `--exclude-prefix` and `--prune-missing-dirs` and ignore them.* An
+  operator who gives them expects an effect. The combination exits 1.
+
+**Related issues:** #85, #89, #91
