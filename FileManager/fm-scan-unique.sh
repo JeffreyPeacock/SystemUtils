@@ -9,4 +9,5 @@ if [ $# -lt 1 ]; then
 fi
 [ -d "$1" ] || { echo "ERROR: not a directory: $1" >&2; exit 1; }
 
-fm_run scan-unique-files "$1"
+fm_require_min_size
+fm_run --min-size "$FM_MIN_SIZE" scan-unique-files "$1"

@@ -224,7 +224,7 @@ def test_the_cli_exits_non_zero_and_still_records_what_it_could(partial_tree, tm
 
     result = subprocess.run(
         [sys.executable, "src/main.py", "--db-path", str(db),
-         "scan", str(partial_tree)],
+         "--min-size", "0", "scan", str(partial_tree)],
         cwd=PROJECT, capture_output=True, text=True, timeout=60,
     )
 
@@ -247,7 +247,7 @@ def test_a_clean_scan_still_exits_zero(dup_tree, tmp_path):
 
     result = subprocess.run(
         [sys.executable, "src/main.py", "--db-path", str(db),
-         "scan", str(dup_tree.left)],
+         "--min-size", "0", "scan", str(dup_tree.left)],
         cwd=PROJECT, capture_output=True, text=True, timeout=60,
     )
 
@@ -268,7 +268,7 @@ def test_the_summary_reaches_stdout_not_the_log_stream(partial_tree, tmp_path):
 
     result = subprocess.run(
         [sys.executable, "src/main.py", "--db-path", str(db),
-         "scan", str(partial_tree)],
+         "--min-size", "0", "scan", str(partial_tree)],
         cwd=PROJECT, capture_output=True, text=True, timeout=60,
     )
 
@@ -337,7 +337,7 @@ def test_the_cli_exits_non_zero_when_the_audit_could_not_read_a_row(
 
     subprocess.run(
         [sys.executable, "src/main.py", "--db-path", str(db),
-         "scan", str(readable)],
+         "--min-size", "0", "scan", str(readable)],
         cwd=PROJECT, capture_output=True, text=True, timeout=60, check=True,
     )
     readable.write_text("a longer body than before\n", encoding="utf-8")
@@ -399,7 +399,7 @@ def test_the_scan_action_returns_the_incomplete_code(partial_tree, tmp_path, run
     test asserts that `sys.exit(main())` turns it into a real exit status."""
     db = tmp_path / "inproc.db"
 
-    result = run_cli("--db-path", str(db), "scan", str(partial_tree))
+    result = run_cli("--db-path", str(db), "--min-size", "0", "scan", str(partial_tree))
 
     assert result.exit_code == EXIT_INCOMPLETE
     assert "1 failed" in result.stdout
@@ -410,7 +410,7 @@ def test_the_audit_action_returns_the_incomplete_code_and_names_the_row(
     readable = partial_tree / "readable.txt"
     db = tmp_path / "inproc-audit.db"
 
-    assert run_cli("--db-path", str(db), "scan", str(readable)).exit_code == 0
+    assert run_cli("--db-path", str(db), "--min-size", "0", "scan", str(readable)).exit_code == 0
     readable.write_text("a longer body than before\n", encoding="utf-8")
     readable.chmod(0o000)
     try:

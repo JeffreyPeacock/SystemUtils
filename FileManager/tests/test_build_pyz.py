@@ -235,7 +235,7 @@ def test_the_bundle_records_rows_and_reports_an_incomplete_scan(built, tmp_path)
 
     try:
         result = subprocess.run(
-            [str(built), "--db-path", str(db), "scan", str(tree)],
+            [str(built), "--db-path", str(db), "--min-size", "0", "scan", str(tree)],
             cwd="/", capture_output=True, text=True, timeout=120,
             env={**os.environ, "PYTHONPATH": "/nonexistent/should/not/matter"},
         )
@@ -269,7 +269,7 @@ def test_the_bundle_exits_zero_on_a_tree_it_could_read(built, tmp_path):
     db = tmp_path / "clean.db"
 
     result = subprocess.run(
-        [str(built), "--db-path", str(db), "scan", str(tree)],
+        [str(built), "--db-path", str(db), "--min-size", "0", "scan", str(tree)],
         cwd="/", capture_output=True, text=True, timeout=120,
         env={**os.environ, "PYTHONPATH": "/nonexistent/should/not/matter"},
     )
@@ -365,7 +365,7 @@ def test_the_bundle_prints_the_run_header(built, tmp_path):
     (tree / "a.txt").write_text("a")
     result = subprocess.run(
         [str(built), "--db-path", str(tmp_path / "db.db"), "--threads", "3",
-         "scan", str(tree)],
+         "--min-size", "0", "scan", str(tree)],
         capture_output=True, text=True, timeout=120, cwd=str(tmp_path),
         env={**os.environ, "PYTHONPATH": "/nonexistent/should/not/matter"},
     )
@@ -425,7 +425,7 @@ def test_the_bundle_answers_the_consumers_whole_acceptance_sequence(
     assert expected, f"{fixture} holds no files; the assertion would be empty"
 
     scan_run = bundle("--db-path", str(db), "--threads", "4",
-                      "scan", str(fixture))
+                      "--min-size", "0", "scan", str(fixture))
     assert scan_run.returncode == 0, (
         f"exit {scan_run.returncode}\nstdout:\n{scan_run.stdout}\n"
         f"stderr:\n{scan_run.stderr}"

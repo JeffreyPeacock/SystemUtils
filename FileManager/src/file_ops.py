@@ -12,6 +12,9 @@ from src.db import (
     store_file_info, check_for_duplicates, get_file_info,
     count_paths_with_prefix, iter_recorded_checksums,
 )
+# The module, not the name: tests/test_removal_function_names.py requires that
+# no removal function is reachable as an attribute of this module (#7).
+from src import db as _db
 from src.md5sum import compute_md5, hash_file
 from src.utils import display_path, is_valid_utf8, name_to_rename, shell_quoted
 from src.regular_files import (
@@ -53,6 +56,11 @@ SCAN_QUEUE_MAXSIZE = SCAN_QUEUE_MEMORY_BYTES // BYTES_PER_QUEUED_PATH  # 68,759
 # A few per worker keeps every worker busy while one result is collected.
 VERIFY_IN_FLIGHT_PER_WORKER = 4
 
+# What `process_file` returns for a file smaller than `--min-size` (#105): not
+# read, and either it had no row, or its row was deleted.
+BELOW_MIN_SIZE = 'below_min_size'
+REMOVED_BELOW_MIN_SIZE = 'removed_below_min_size'
+
 
 class ScanTally:
     """What a scan did, and what it could not do.
@@ -67,10 +75,18 @@ class ScanTally:
     counts are read only after the workers have been joined.
     """
 
-    def __init__(self):
+    def __init__(self, min_size=0):
         self._lock = threading.Lock()
+        # `scan --min-size` (#105). Carried on the tally because the tally
+        # already reaches every worker; 0 records every regular file.
+        self.min_size = min_size
         self.hashed = 0
         self.skipped = 0
+        # Files smaller than min_size: not read and not recorded. Not a
+        # failure. A row that such a file already had is deleted, and counted
+        # apart, because that is a change to the database.
+        self.below_min_size = 0
+        self.removed_below_min_size = 0
         self.failed = 0
         self.failures = []
         # Entries that are not regular files: skipped, logged and counted by
@@ -98,6 +114,11 @@ class ScanTally:
     def record_outcome(self, outcome):
         if outcome == 'skipped':
             self.record_skipped()
+        elif outcome in (BELOW_MIN_SIZE, REMOVED_BELOW_MIN_SIZE):
+            with self._lock:
+                self.below_min_size += 1
+                if outcome == REMOVED_BELOW_MIN_SIZE:
+                    self.removed_below_min_size += 1
         else:
             self.record_hashed()
 
@@ -111,6 +132,12 @@ class ScanTally:
             f"scan complete: {self.hashed} hashed, "
             f"{self.skipped} skipped unchanged, {self.failed} failed"
         ]
+        if self.min_size > 0:
+            lines.append(
+                f"skipped {self.below_min_size} below min size "
+                f"({self.min_size} bytes), not read; "
+                f"removed {self.removed_below_min_size} row(s) below min size"
+            )
         not_regular = self.not_regular.summary_line()
         if not_regular:
             lines.append(not_regular)
@@ -188,7 +215,7 @@ def scan(path, db_path, num_threads, tally=None):
 def _scan_one(file_path, db_path, tally):
     """Scan one path into `tally`: hashed, skipped, not regular, or failed."""
     try:
-        tally.record_outcome(process_file(file_path, db_path))
+        tally.record_outcome(process_file(file_path, db_path, tally.min_size))
     except NotARegularFile as e:
         tally.record_not_regular(e.path, e.kind)
     except Exception as e:
@@ -253,16 +280,35 @@ def scan_dir(path, db_path, num_threads, tally=None):
     return tally
 
 
-def process_file(file_path, db_path):
+def process_file(file_path, db_path, min_size=0):
     """Record one regular file, hashing it only if (size, mtime) changed.
 
     Raises `NotARegularFile` for anything else (#74). The check comes first,
     before the skip check: a symlink recorded by an older version would
     otherwise match its stored (size, mtime) through the link and be reported
     as 'skipped' rather than refused.
+
+    A file smaller than `min_size` bytes is not read and not recorded (#105).
+    If it already has a row, the row is deleted: the file was recorded by a
+    scan without the floor, or it shrank, and a row left behind keeps a
+    checksum the file no longer has, which `audit-db` keeps (the file exists)
+    and `report-duplicates` reports. The size test comes before any read. A
+    file that grows past the floor after the test is recorded by the next
+    scan; one that shrinks below it during the hash fails the descriptor
+    check in `hash_file` (#97).
+
+    Returns:
+        str: 'skipped', 'hashed', BELOW_MIN_SIZE or REMOVED_BELOW_MIN_SIZE.
     """
     require_regular_file(file_path)
     size = os.path.getsize(file_path)
+    if size < min_size:
+        if get_file_info(db_path, file_path):
+            _db.remove_record_by_path(db_path, file_path)
+            logging.info(f"REMOVED, below min size: {file_path}")
+            return REMOVED_BELOW_MIN_SIZE
+        logging.debug(f"BELOW MIN SIZE: {file_path}")
+        return BELOW_MIN_SIZE
     last_modified = int(os.path.getmtime(file_path) * 1000)  # Multiply by 1000 and convert to integer
     file_info = get_file_info(db_path, file_path)
 
@@ -300,19 +346,28 @@ def process_files_concurrently(file_paths, db_path, num_threads, tally=None):
     return tally
 
 
-def check_file(path, db_path):
+def check_file(path, db_path, min_size=0):
     """Print every recorded path sharing `path`'s checksum.
+
+    A file smaller than `min_size` bytes is not checked, and recorded rows
+    smaller than that are not listed (#106): every empty file has the same
+    checksum, so an empty file would list every empty file in the database.
 
     Returns:
         bool: False if `path` is not a regular file and was not read (#74),
             True otherwise.
     """
     try:
+        size = require_regular_file(path).st_size
+        if size < min_size:
+            print(f"Not checked: {path} is {size} bytes, smaller than "
+                  f"--min-size {min_size}")
+            return True
         md5sum = compute_md5(path)
     except NotARegularFile as e:
         logging.error(f"Not checked: {e}")
         return False
-    duplicates = check_for_duplicates(db_path, md5sum)
+    duplicates = check_for_duplicates(db_path, md5sum, min_size)
     if duplicates:
         logging.info(f"Duplicate found for {path}")
         print(f"Duplicate found for {path}:")

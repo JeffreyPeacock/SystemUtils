@@ -167,7 +167,7 @@ def test_a_scan_with_a_bad_name_exits_3_and_names_it(tmp_path):
     _bad_file(tree)
     (tree / "ok.txt").write_text("ok")
 
-    result = _run("--db-path", str(tmp_path / "x.db"), "scan", str(tree))
+    result = _run("--db-path", str(tmp_path / "x.db"), "--min-size", "0", "scan", str(tree))
 
     out = result.stdout.decode("utf-8")  # strict: stdout is valid UTF-8
     assert result.returncode == EXIT_INCOMPLETE, out + result.stderr.decode()
@@ -181,7 +181,7 @@ def test_the_same_scan_in_the_c_locale_gives_the_same_answer(tmp_path):
     tree.mkdir()
     _bad_file(tree)
 
-    result = _run("--db-path", str(tmp_path / "x.db"), "scan", str(tree),
+    result = _run("--db-path", str(tmp_path / "x.db"), "--min-size", "0", "scan", str(tree),
                   locale="C")
 
     assert result.returncode == EXIT_INCOMPLETE
@@ -191,7 +191,7 @@ def test_the_same_scan_in_the_c_locale_gives_the_same_answer(tmp_path):
 def test_a_bad_path_on_the_command_line_survives_the_header(tmp_path):
     bad = _bad_file(tmp_path)
 
-    result = _run("--db-path", str(tmp_path / "x.db"), "scan", bad)
+    result = _run("--db-path", str(tmp_path / "x.db"), "--min-size", "0", "scan", bad)
 
     out = result.stdout.decode("utf-8")
     assert b"Traceback" not in result.stderr
@@ -207,7 +207,7 @@ def test_a_report_that_prints_a_bad_name_does_not_crash(tmp_path):
     b.mkdir()
     _bad_file(a)
 
-    result = _run("compare-directories", "--dirA", str(a), "--dirB", str(b),
+    result = _run("--min-size", "0", "compare-directories", "--dirA", str(a), "--dirB", str(b),
                   "--db-path", str(tmp_path / "x.db"))
 
     assert result.returncode == 0, result.stderr.decode()

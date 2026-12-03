@@ -104,7 +104,7 @@ def test_a_scan_header_names_the_paths(monkeypatch, capsys, tmp_path):
     (tree / "a.txt").write_text("a")
     _, out = run_action(
         monkeypatch, capsys, "--db-path", str(tmp_path / "db.db"),
-        "scan", str(tree),
+        "--min-size", "0", "scan", str(tree),
     )
     assert f"paths   : {tree}" in out
 

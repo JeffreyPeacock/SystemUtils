@@ -122,7 +122,7 @@ def test_an_incomplete_scan_still_exits_three(tmp_path):
     denied.write_text("no\n", encoding="utf-8")
     denied.chmod(0o000)
     try:
-        result = _run("--db-path", str(tmp_path / "x.db"), "scan", str(tree))
+        result = _run("--db-path", str(tmp_path / "x.db"), "--min-size", "0", "scan", str(tree))
     finally:
         denied.chmod(0o644)
 

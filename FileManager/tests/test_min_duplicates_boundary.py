@@ -97,9 +97,9 @@ def test_cli_min_duplicates_reaches_the_query(run_cli, three_and_two):
     """The flag is wired to the same boundary, not just the function default."""
     db_path, _triplet_md5, _pair_md5 = three_and_two
 
-    at_two = run_cli("report-duplicates", "--db-path", db_path,
+    at_two = run_cli("--min-size", "0", "report-duplicates", "--db-path", db_path,
                      "--min-duplicates", "2")
-    at_three = run_cli("report-duplicates", "--db-path", db_path,
+    at_three = run_cli("--min-size", "0", "report-duplicates", "--db-path", db_path,
                        "--min-duplicates", "3")
 
     assert at_two.exit_code == 0 and at_three.exit_code == 0

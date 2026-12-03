@@ -205,7 +205,7 @@ def ran_script(run_cli, tmp_path, db_path):
             out.append(path)
     _record(db_path, *keeps, *copies)
 
-    report = run_cli("report-duplicates", "--db-path", db_path,
+    report = run_cli("--min-size", "0", "report-duplicates", "--db-path", db_path,
                      "--keep-path-prefix", str(root / "keep"))
     script = tmp_path / "remove.sh"
     script.write_text(report.stdout, encoding="utf-8")

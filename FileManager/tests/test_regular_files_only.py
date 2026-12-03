@@ -201,7 +201,7 @@ def test_no_other_entry_reaches_process_file(db_path, mixed_tree, monkeypatch):
     seen: list[str] = []
     real = file_ops.process_file
 
-    def spy(path, db):
+    def spy(path, db, *_):
         seen.append(path)
         return real(path, db)
 
@@ -303,7 +303,7 @@ def test_scan_dir_report_records_only_the_regular_files(db_path, mixed_tree, cap
 
 def test_scan_dir_report_counts_a_refusal_from_process_file(db_path, mixed_tree,
                                                             monkeypatch, caplog):
-    def refuse(path, db):
+    def refuse(path, db, *_):
         raise NotARegularFile(path, "fifo")
 
     monkeypatch.setattr(reporting, "process_file", refuse)
@@ -404,7 +404,7 @@ def test_compare_directories_reads_only_regular_files(mixed_tree, caplog):
 
 
 def test_cli_scan_exits_0_and_prints_the_skips(run_cli, db_path, mixed_tree):
-    result = run_cli("--db-path", db_path, "scan", str(mixed_tree))
+    result = run_cli("--db-path", db_path, "--min-size", "0", "scan", str(mixed_tree))
 
     assert result.exit_code == 0
     assert "skipped 5 not regular file(s), not read: fifo 1, socket 1, symlink 3" \
@@ -413,7 +413,7 @@ def test_cli_scan_exits_0_and_prints_the_skips(run_cli, db_path, mixed_tree):
 
 def test_cli_check_file_on_a_fifo_exits_1(run_cli, db_path, mixed_tree, caplog):
     """An invalid argument, so 1 (#23) -- before #74 this action hung."""
-    result = run_cli("--db-path", db_path, "check-file", str(mixed_tree / "fifo"))
+    result = run_cli("--db-path", db_path, "--min-size", "0", "check-file", str(mixed_tree / "fifo"))
 
     assert result.exit_code == 1
     assert "not a regular file (fifo)" in caplog.text

@@ -12,7 +12,7 @@ import io
 import logging
 import argparse
 from src.db import (
-    AuditCounts,
+    AuditCounts, count_below_min_size,
     initialize_db, audit_db, find_duplicate_groups, get_file_info,
     get_md5_by_path, scan_and_report_unique_files, remove_record_by_path,
     remove_records_by_regex,
@@ -51,7 +51,7 @@ def usage():
     Usage:
         main.py --version | --help
         main.py <action> <path> [--db-path <db_path>] [--threads <num_threads>]
-        [--prefix <prefix>] [--dirA <dirA>] [--dirB <dirB>] [--min-duplicates <min_duplicates>]
+        [--min-size <bytes>] [--prefix <prefix>] [--dirA <dirA>] [--dirB <dirB>] [--min-duplicates <min_duplicates>]
         [--exclude-prefix <exclude_prefix>] [--regex] [--dry-run]
         [--prune-missing-dirs] [--keep-path-prefix <prefix>]
         [--removed-log <file>]
@@ -118,6 +118,19 @@ def usage():
                             prints CANNOT DETERMINE, never a placeholder. The
                             clean/dirty check covers FileManager/ only.
         --db-path           Path to the database file or directory.
+        --min-size          REQUIRED for scan, check-file, scan-dir-report,
+                            report-duplicates, scan-unique-files and
+                            compare-directories, and refused by every other
+                            action. A whole number of bytes, 0 or more. Every
+                            empty file has the same checksum, so each of these
+                            actions would otherwise treat every empty file as
+                            a copy of every other one, and the removal script
+                            of report-duplicates would delete all of them but
+                            one. A file or row smaller than this is left out,
+                            and the count left out is printed. scan also
+                            deletes the row of a file it leaves out. 0 leaves
+                            nothing out. There is no default: each run states
+                            its choice.
         --threads           Number of threads to use for concurrent operations.
         --prefix            Prefix to match files (required for
                             report-prefix-count action). For verify-db it scopes
@@ -152,22 +165,22 @@ def usage():
                             and a warning is printed.
 
     Examples:
-        python main.py scan /path/to/dir1,/path/to/dir2 --db-path /path/to/db --threads 4
-        python main.py check-file /path/to/file --db-path /path/to/db --threads 4
-        python main.py scan-dir-report /path/to/dir --db-path /path/to/db --threads 4
+        python main.py scan /path/to/dir1,/path/to/dir2 --db-path /path/to/db --threads 4 --min-size 1
+        python main.py check-file /path/to/file --db-path /path/to/db --min-size 1
+        python main.py scan-dir-report /path/to/dir --db-path /path/to/db --threads 4 --min-size 1
         python main.py audit-db --db-path /path/to/db --threads 4 --dry-run
         python main.py verify-db --db-path /path/to/db --threads 8
         python main.py verify-db --db-path /path/to/db --prefix /mnt/backup
         python main.py audit-db --db-path /path/to/db --threads 4 --exclude-prefix /exclude/path1,/exclude/path2
         bash remove.sh | python main.py audit-db --db-path /path/to/db --removed-log -
-        python main.py report-duplicates --db-path /path/to/db --keep-path-prefix /mnt/organized > remove.sh
+        python main.py report-duplicates --db-path /path/to/db --min-size 1 --keep-path-prefix /mnt/organized > remove.sh
         python main.py report-duplicate-sizes --db-path /path/to/db
         python main.py report-prefix-count --db-path /path/to/db --prefix <prefix>
         python main.py remove-record /path/to/file --db-path /path/to/db
         python main.py remove-record '/path/to/dir/.*' --regex --db-path /path/to/db
-        python main.py compare-directories --dirA /path/to/dirA --dirB /path/to/dirB
+        python main.py compare-directories --dirA /path/to/dirA --dirB /path/to/dirB --min-size 1
         python main.py get-file-info /path/to/file --db-path /path/to/db
-        python main.py scan-unique-files /path/to/dir --db-path /path/to/db
+        python main.py scan-unique-files /path/to/dir --db-path /path/to/db --min-size 1
     """)
 
 def _origin(flag):
@@ -254,6 +267,36 @@ EXIT_MISMATCH = 4
 # uncaught exception -- the code never chose it.
 EXIT_ENVIRONMENT = 5
 
+# The actions that compare checksums, and so treat every empty file as a copy
+# of every other one (#104, #105, #106). Each requires --min-size, with no
+# default, so that each run states its choice; every other action refuses it,
+# because an option that is accepted and ignored looks as if it had an effect.
+MIN_SIZE_ACTIONS = (
+    'scan', 'check-file', 'scan-dir-report', 'report-duplicates',
+    'scan-unique-files', 'compare-directories',
+)
+
+
+def _parse_min_size(action, value):
+    """The --min-size value for `action` as an int, or an error message.
+
+    Returns:
+        tuple: (min_size, None) or (None, message). min_size is None for an
+            action that does not take the option.
+    """
+    if action not in MIN_SIZE_ACTIONS:
+        if value is not None:
+            return None, (f"--min-size does not apply to {action}; it applies "
+                          f"to {', '.join(MIN_SIZE_ACTIONS)}")
+        return None, None
+    if value is None:
+        return None, (f"--min-size is required for {action}: a whole number of "
+                      f"bytes. 0 includes empty files, 1 leaves them out")
+    if not value.isascii() or not value.isdigit():
+        return None, (f"--min-size must be a whole number of bytes, 0 or more; "
+                      f"got {value!r}")
+    return int(value), None
+
 
 def _database_directory_problem(db_path):
     """Why the database cannot be opened where `db_path` puts it, or None.
@@ -296,7 +339,8 @@ def _database_directory_problem(db_path):
     return None
 
 
-def _print_run_header(action, paths, db_path, threads, comment=False):
+def _print_run_header(action, paths, db_path, threads, comment=False,
+                      min_size=None):
     """Print what this run is, before it does anything (#54 requirement 10).
 
     On **stdout**, for the same reason the scan counts are (#57): a scheduled
@@ -331,14 +375,20 @@ def _print_run_header(action, paths, db_path, threads, comment=False):
         ('db', display_path(db_path)),
         ('threads', str(threads)),
     ]
+    # The width comes from the fields every run has, so that the header lines
+    # keep their columns whether or not this action takes --min-size.
     width = max(len(label) for label, _ in fields)
+    if min_size is not None:
+        # Always 'set': the option is required wherever it applies (#104).
+        fields.append(('min-size', f'{min_size} bytes (set)'))
     print(f'{lead}{NAME} run')
     for label, value in fields:
         print(f'{lead}{label.ljust(width)} : {value}')
     print(lead.rstrip())
 
 
-def _print_removal_script(db_path, min_duplicates, prefix, keep_prefix):
+def _print_removal_script(db_path, min_duplicates, prefix, keep_prefix,
+                          min_size):
     """The body of the removal script that `report-duplicates` prints (#89).
 
     The whole of stdout is a bash script: the preamble and the commented run
@@ -347,8 +397,12 @@ def _print_removal_script(db_path, min_duplicates, prefix, keep_prefix):
     purpose (2026-12-01): it is still the report, in a form that helps the
     operator remove the copies.
     """
-    groups = find_duplicate_groups(db_path, min_duplicates, prefix)
+    groups = find_duplicate_groups(db_path, min_duplicates, prefix, min_size)
     print(f"# Found {len(groups)} duplicates")
+    # A report that left files out says how many (#104).
+    print(f"# min-size : {min_size} bytes; "
+          f"{count_below_min_size(db_path, min_size, prefix)} recorded "
+          f"file(s) smaller than that are in no group")
     print("# keep-path-prefix : "
           + (comment_path(keep_prefix) if keep_prefix else "(none given)"))
     if not keep_prefix:
@@ -504,6 +558,11 @@ def main():
         help='Report only checksums held by at least this many files (default: 2)'
     )
     parser.add_argument(
+        '--min-size',
+        help='Leave out files smaller than this many bytes; required for the '
+             'actions that compare checksums'
+    )
+    parser.add_argument(
         '--dirA', help='Path to the first directory for comparison'
     )
     parser.add_argument(
@@ -585,6 +644,12 @@ def main():
         usage()
         return 1
 
+    min_size, problem = _parse_min_size(args.action, args.min_size)
+    if problem:
+        print(f"Error: {problem}")
+        usage()
+        return 1
+
     db_path = args.db_path if args.db_path else 'file_manager.db'
     if os.path.isdir(db_path):
         db_path = os.path.join(db_path, 'file_manager.db')
@@ -600,7 +665,7 @@ def main():
     # Before initialize_db, which creates the file: the header describes a run
     # that is about to touch something, so it goes out before the first effect.
     _print_run_header(args.action, args.path, db_path, args.threads,
-                      comment=script)
+                      comment=script, min_size=min_size)
 
     # After the header, so the log shows which database was meant; before
     # initialize_db, which is the first thing that would fail (#69).
@@ -615,7 +680,7 @@ def main():
         paths = args.path.split(',') if args.path else []
         # One tally across every path in the comma-separated list: the caller
         # asked for one scan, so one answer about whether it was complete.
-        tally = ScanTally()
+        tally = ScanTally(min_size)
         for path in paths:
             scan(path.strip(), db_path, args.threads, tally)
         _print_scan_summary(tally)
@@ -623,16 +688,16 @@ def main():
             return EXIT_INCOMPLETE
     elif args.action == 'check-file':
         # A path that is not a regular file is an invalid argument (#74).
-        if not check_file(args.path, db_path):
+        if not check_file(args.path, db_path, min_size):
             return 1
     elif args.action == 'scan-dir-report':
         # False means the walk stopped early and part of the tree was not
         # scanned: the same partial result as an incomplete scan (#75).
-        if not scan_dir_report(args.path, db_path, args.threads):
+        if not scan_dir_report(args.path, db_path, args.threads, min_size):
             return EXIT_INCOMPLETE
     elif args.action == 'report-duplicates':
         _print_removal_script(db_path, args.min_duplicates, args.prefix,
-                              args.keep_path_prefix)
+                              args.keep_path_prefix, min_size)
 
     elif args.action == 'audit-db' and args.removed_log:
         return _audit_removed_log(db_path, args)
@@ -690,11 +755,12 @@ def main():
             else:
                 print(f"No record found for '{args.path}'. Nothing removed.")
     elif args.action == 'compare-directories':
-        compare_directories(args.dirA, args.dirB)
+        compare_directories(args.dirA, args.dirB, min_size)
     elif args.action == 'get-file-info':
         get_file_info_action(db_path, args.path)
     elif args.action == 'scan-unique-files':
-        unique_files = scan_and_report_unique_files(args.path, db_path, args.threads)
+        unique_files = scan_and_report_unique_files(args.path, db_path,
+                                                    args.threads, min_size)
         print(f"Unique files:\n" + "\n".join(unique_files))
 
     # In main(), add:

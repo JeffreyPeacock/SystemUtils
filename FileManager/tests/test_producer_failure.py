@@ -85,7 +85,7 @@ def test_cli_scan_exits_3_when_the_walk_stops_early(run_cli, db_path, tree,
                                                     monkeypatch):
     _walk_that_stops_after_one(file_ops, monkeypatch, tree)
 
-    result = run_cli("--db-path", db_path, "scan", str(tree))
+    result = run_cli("--db-path", db_path, "--min-size", "0", "scan", str(tree))
 
     assert result.exit_code == EXIT_INCOMPLETE
     assert "walk stopped early: simulated walk failure" in result.stdout
@@ -111,12 +111,12 @@ def test_cli_scan_dir_report_exits_3_when_the_walk_stops(run_cli, db_path, tree,
                                                          monkeypatch):
     _walk_that_stops_after_one(reporting, monkeypatch, tree)
 
-    result = run_cli("--db-path", db_path, "scan-dir-report", str(tree))
+    result = run_cli("--db-path", db_path, "--min-size", "0", "scan-dir-report", str(tree))
 
     assert result.exit_code == EXIT_INCOMPLETE
 
 
 def test_cli_scan_dir_report_exits_0_when_the_walk_finishes(run_cli, db_path, tree):
-    result = run_cli("--db-path", db_path, "scan-dir-report", str(tree))
+    result = run_cli("--db-path", db_path, "--min-size", "0", "scan-dir-report", str(tree))
 
     assert result.exit_code == 0

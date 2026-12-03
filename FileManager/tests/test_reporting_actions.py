@@ -61,7 +61,7 @@ def test_scan_dir_report_survives_a_file_it_cannot_process(db_path, dup_tree,
     doomed = str(dup_tree.left / "shared-one.txt")
     real = reporting.process_file
 
-    def explode_on_one(file_path, path_to_db):
+    def explode_on_one(file_path, path_to_db, *_):
         if file_path == doomed:
             raise OSError("permission denied")
         return real(file_path, path_to_db)

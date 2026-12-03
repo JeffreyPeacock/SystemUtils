@@ -1467,3 +1467,52 @@ and mtime match the disk. A file whose size and mtime were both put back after
 a change also passes. Only reading the file again catches those cases.
 
 **Related issues:** #100
+
+---
+
+## Every action that compares checksums requires --min-size (#104, #105, #106)
+
+**The problem.** Every empty file has the same MD5,
+`d41d8cd98f00b204e9800998ecf8427e`. Nothing treated a size of 0 differently, so
+`report-duplicates` put every empty file in one group, and its removal script
+deleted all of them but one. An empty file usually matters for its name and
+place: `__init__.py`, `.gitkeep`, lock files, `.nomedia`. The #100 check does
+not stop this, because an unchanged empty file passes it. Four other actions
+gave the same wrong answer: `scan-unique-files` called an empty file "not
+unique", `compare-directories` did not list it as unique to its tree, and
+`check-file` and `scan-dir-report` listed every empty file as its duplicate.
+
+**The decision (owner, 2026-12-03).** The six actions that compare checksums
+take `--min-size N`, and the option is required, with no default. Each run
+states its choice, and a wrapper written before the option exits 1 instead of
+running with a value nobody chose. Every other action refuses the option,
+because an option that is accepted and ignored looks as if it had an effect.
+
+- `size_condition` in `db.py` is the one SQL filter. With 0 it adds no
+  condition, so `--min-size 0` reads exactly the rows it read before. Above 0,
+  a row of unknown size is left out, because these reports decide copies and
+  deletions.
+- `scan` does not read or record a file below the floor, and deletes the row
+  that such a file already has. A row left behind keeps a checksum the file no
+  longer has: `audit-db` keeps it because the file exists, and
+  `report-duplicates` reports it. Because a scan visits every file of its tree,
+  the first scan with a floor removes the tree's rows below it, so `audit-db`
+  needs no new option.
+- Every action prints how many files it left out, so a report that left files
+  out does not look complete.
+
+**What was ruled out.**
+
+- *A default of 1.* It is safe for `report-duplicates`, but the owner chose a
+  required option, so that a tree that wants empty files indexed says so.
+- *Skip below the floor in `scan` without deleting the row.* It leaves the
+  stale row described above.
+- *A floor in `audit-db`.* The scan already removes the rows of each tree it
+  visits.
+
+**The limits.** `audit-db` rehashes a changed file with no floor, so a file
+that shrank below a tree's floor gets a row again until the next scan of that
+tree removes it. A file that grows past the floor after the size test is
+recorded by the next scan.
+
+**Related issues:** #104, #105, #106
