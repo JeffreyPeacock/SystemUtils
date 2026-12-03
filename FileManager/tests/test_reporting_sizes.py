@@ -7,13 +7,13 @@
 import pytest
 
 from src.db import store_file_info
-from src.md5sum import compute_md5
+from src.md5sum import compute_md5, hash_file
 from src import db
 from src.reporting import report_duplicate_sizes
 
 
 def _record(db, path):
-    store_file_info(db, str(path), compute_md5(str(path)))
+    store_file_info(db, str(path), hash_file(str(path)))
 
 
 def test_empty_database_says_so_instead_of_crashing(db_path, capsys):

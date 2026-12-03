@@ -1,8 +1,8 @@
 """scripts/find_damaged_rows.py -- the audit for rows damaged by #97.
 
-The damage is made here by the real code: `compute_md5` hashes the file, the
-file changes, and `store_file_info` reads the size and mtime by path after the
-hash. That is the #97 sequence, so these tests need no fake rows for it.
+The damage is made in the #97 order: `compute_md5` hashes the file, the file
+changes, and `_store_as_before_97` reads the size and mtime by path, as
+`store_file_info` did before #97, and stores them with the old checksum.
 
 ctime cannot be set, so a file that must lie outside the window is made first,
 and the window starts more than the script's one-second margin later.
@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from src.db import store_file_info, with_connection
-from src.md5sum import compute_md5
+from src.md5sum import FileHash, compute_md5, hash_file
 from src.utils import get_file_mtime_in_ms
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "find_damaged_rows.py"
@@ -47,6 +47,13 @@ def _now() -> str:
 def _write(path: Path, data: str, mtime: float = OLD) -> None:
     path.write_text(data)
     os.utime(path, (mtime, mtime))
+
+
+def _store_as_before_97(db_path: str, path: Path, md5: str) -> None:
+    """Store a row as the code before #97 did: size and mtime read by path,
+    after the hash, not from the file that was hashed."""
+    store_file_info(db_path, str(path),
+                    FileHash(md5, os.path.getsize(path), get_file_mtime_in_ms(str(path))))
 
 
 def _run(db_path: str, *args: str) -> subprocess.CompletedProcess:
@@ -82,20 +89,20 @@ def damaged_tree(tmp_path, db_path):
     time.sleep(1.2)
     start = _now()
 
-    store_file_info(db_path, str(t / "clean"), compute_md5(str(t / "clean")))
+    store_file_info(db_path, str(t / "clean"), hash_file(str(t / "clean")))
     for name in ("inplace", "chmodded"):
         md5 = compute_md5(str(t / name))
         with open(t / name, "a") as handle:
             handle.write(" v2")
-        store_file_info(db_path, str(t / name), md5)
+        _store_as_before_97(db_path, t / name, md5)
     md5 = compute_md5(str(t / "replaced"))
     _write(t / "replaced.tmp", "replaced v2", OLD - 50)
     os.rename(t / "replaced.tmp", t / "replaced")
-    store_file_info(db_path, str(t / "replaced"), md5)
+    _store_as_before_97(db_path, t / "replaced", md5)
     _write(t / "hashedafter.tmp", "hashedafter v2", OLD - 50)
     os.rename(t / "hashedafter.tmp", t / "hashedafter")
     store_file_info(db_path, str(t / "hashedafter"),
-                    compute_md5(str(t / "hashedafter")))
+                    hash_file(str(t / "hashedafter")))
 
     end = _now()
     time.sleep(1.2)
@@ -160,7 +167,7 @@ def test_the_database_is_not_written(db_path, damaged_tree):
 def test_a_gone_file_is_counted_not_listed(db_path, tmp_path):
     gone = tmp_path / "gone"
     _write(gone, "x")
-    store_file_info(db_path, str(gone), compute_md5(str(gone)))
+    store_file_info(db_path, str(gone), hash_file(str(gone)))
     gone.unlink()
 
     result = _run(db_path, "--window", "2020-01-01T00:00:00+00:00", _now())
@@ -175,7 +182,7 @@ def test_a_path_that_cannot_be_checked_exits_3(db_path, tmp_path):
     locked.mkdir()
     inside = locked / "f"
     _write(inside, "x")
-    store_file_info(db_path, str(inside), compute_md5(str(inside)))
+    store_file_info(db_path, str(inside), hash_file(str(inside)))
     locked.chmod(0)
     try:
         result = _run(db_path, "--window", "2020-01-01T00:00:00+00:00", _now())
@@ -279,7 +286,7 @@ def test_a_stale_row_changed_in_the_window_is_not_test_b(db_path, tmp_path):
     again: it is not a #97 row, though its ctime is inside the window."""
     stale = tmp_path / "stale"
     _write(stale, "v1")
-    store_file_info(db_path, str(stale), compute_md5(str(stale)))
+    store_file_info(db_path, str(stale), hash_file(str(stale)))
     time.sleep(1.2)
     start = _now()
     _write(stale, "v2, longer", OLD - 50)

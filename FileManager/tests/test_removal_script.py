@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from src.db import find_duplicate_groups, store_file_info
-from src.md5sum import compute_md5
+from src.md5sum import compute_md5, hash_file
 from src.removal import (
     NO_PREFIX_WARNING,
     RM,
@@ -33,7 +33,7 @@ from src.removal import (
 
 def _record(db_path: str, *paths: Path) -> None:
     for path in paths:
-        store_file_info(db_path, str(path), compute_md5(str(path)))
+        store_file_info(db_path, str(path), hash_file(str(path)))
 
 
 def _left_and_right(tree) -> list[Path]:

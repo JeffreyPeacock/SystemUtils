@@ -32,12 +32,12 @@ from src.db import (
     audit_db, get_all_files_info, is_file_unique, scan_and_report_unique_files,
     store_file_info,
 )
-from src.md5sum import compute_md5
+from src.md5sum import compute_md5, hash_file, FileHash
 from src.regular_files import (
     NotARegularFile, SkippedEntries, file_kind, require_regular_file,
     walk_regular_files,
 )
-from src.utils import get_files_with_md5
+from src.utils import get_file_mtime_in_ms, get_files_with_md5
 
 
 def _make_socket(path: Path) -> None:
@@ -262,13 +262,20 @@ def test_a_command_line_path_that_is_not_regular_is_a_failure(db_path, mixed_tre
         (str(target), f"not a regular file or directory ({kind})")]
 
 
+def _row_as_an_older_version_stored_it(path):
+    """A fake checksum, with the size and mtime that versions before #74 read
+    by path, following a symlink. `os.stat` does not open a FIFO."""
+    st = os.stat(path)
+    return FileHash("0" * 32, st.st_size, get_file_mtime_in_ms(path))
+
+
 def test_process_file_refuses_a_symlink_that_matches_its_stored_row(db_path,
                                                                     mixed_tree):
     """A row an older version recorded by following the link. Its stored
     (size, mtime) match the target, so without the check first the skip check
     would report it as 'skipped' and keep it."""
     link = str(mixed_tree / "link-to-file")
-    store_file_info(db_path, link, "0" * 32)
+    store_file_info(db_path, link, _row_as_an_older_version_stored_it(link))
 
     with pytest.raises(NotARegularFile):
         file_ops.process_file(link, db_path)
@@ -314,7 +321,8 @@ def recorded_non_regular(db_path, mixed_tree):
     """Rows for a symlink and a FIFO, as an older version could leave them,
     and one for a regular file."""
     for name in ("link-to-file", "fifo", "a.txt"):
-        store_file_info(db_path, str(mixed_tree / name), "0" * 32)
+        store_file_info(db_path, str(mixed_tree / name),
+                        _row_as_an_older_version_stored_it(str(mixed_tree / name)))
     return mixed_tree
 
 
@@ -342,7 +350,7 @@ def test_audit_keeps_a_row_it_cannot_check(db_path, tmp_path):
     locked.mkdir()
     target = locked / "still-here.txt"
     target.write_text("present")
-    store_file_info(db_path, str(target), compute_md5(str(target)))
+    store_file_info(db_path, str(target), hash_file(str(target)))
 
     locked.chmod(0)
     try:

@@ -26,7 +26,7 @@ import pytest
 
 from src import db, file_ops
 from src.db import get_all_files_info, store_file_info
-from src.md5sum import compute_md5
+from src.md5sum import compute_md5, hash_file
 
 SRC = Path(__file__).resolve().parent.parent / "src"
 
@@ -75,7 +75,7 @@ def test_remove_record_by_path_is_literal(db_path, dup_tree):
     sibling = dup_tree.left / "unique-left.txt.bak"
     sibling.write_bytes(b"a sibling whose path starts with the target's\n")
     for path in (target, sibling):
-        store_file_info(db_path, str(path), compute_md5(str(path)))
+        store_file_info(db_path, str(path), hash_file(str(path)))
 
     assert db.remove_record_by_path(db_path, str(target)) == 1
 
@@ -86,7 +86,7 @@ def test_remove_records_by_regex_needs_a_whole_path_match(db_path, dup_tree):
     left = dup_tree.left / "unique-left.txt"
     right = dup_tree.right / "unique-right.txt"
     for path in (left, right):
-        store_file_info(db_path, str(path), compute_md5(str(path)))
+        store_file_info(db_path, str(path), hash_file(str(path)))
 
     # A prefix alone matches nothing -- re.fullmatch, not re.match (#1).
     assert db.remove_records_by_regex(db_path, re.escape(str(dup_tree.left))) == 0
@@ -102,7 +102,7 @@ def test_the_cli_still_reports_what_it_removed(run_cli, db_path, dup_tree, regex
     this pins that main.py prints it instead rather than removing rows in
     silence."""
     target = dup_tree.left / "unique-left.txt"
-    store_file_info(db_path, str(target), compute_md5(str(target)))
+    store_file_info(db_path, str(target), hash_file(str(target)))
 
     if regex:
         result = run_cli("remove-record", re.escape(str(target)),

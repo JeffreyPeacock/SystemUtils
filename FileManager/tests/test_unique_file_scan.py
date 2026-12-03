@@ -22,7 +22,7 @@ from src.db import (
     UniquenessUnknown, audit_db, get_all_files_info, is_file_unique,
     scan_and_report_unique_files, store_file_info,
 )
-from src.md5sum import compute_md5
+from src.md5sum import compute_md5, hash_file
 
 # Captured before any test can monkeypatch db.compute_md5, so a test that
 # restores it puts back the real function rather than another test's stub.
@@ -33,7 +33,7 @@ RESUME_LOG = ".processed_files.txt"
 
 def _record(db_path, *paths):
     for path in paths:
-        store_file_info(db_path, str(path), compute_md5(str(path)))
+        store_file_info(db_path, str(path), hash_file(str(path)))
 
 
 def _log_lines(directory: Path) -> list[tuple[str, str]]:
