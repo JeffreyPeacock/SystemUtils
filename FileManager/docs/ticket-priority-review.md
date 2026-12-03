@@ -3,11 +3,10 @@
 The SystemUtils project board (#14) on GitHub holds the authoritative detail; this doc is the
 at-a-glance ordering view the board doesn't give cleanly.
 
-**Snapshot:** 2026-12-02 20:44 MST · 6 open · all in Backlog
+**Snapshot:** 2026-12-03 11:06 MST · 5 open · all in Backlog
 
 |  Pri   |  #  |  Status |    Area   | Title | Note |
 |:------:|:---:|:-------:|:---------:|-------|------|
-| **p1** | 100 | Backlog | Reporting | Removal script deletes a copy that changed after<br>the scan: only the kept file is tested | The script tests only the kept file, so a copy<br>edited, appended to or replaced after the scan is<br>deleted with its new data. Test each copy for its<br>recorded size and mtime. Skip a changed one and<br>exit 3. |
 | **p2** |  96 | Backlog |  Database | --prefix matches with SQL LIKE: _ and % are<br>wildcards, and case is ignored | Every `--prefix` query uses `LIKE`, so `_` and `%`<br>are wildcards and ASCII case is ignored. Since #94<br>the removal script of `report-duplicates --prefix`<br>can then hold `rm` lines outside the named tree. |
 | **p3** |  83 | Backlog |  Database | A file whose name is not valid UTF-8 cannot be<br>recorded: sqlite3 rejects the path | sqlite3 encodes a bound `str` as strict UTF-8, so<br>the path is counted as failed and never indexed. It<br>is reported, not silent, and exits 3. Needs an<br>owner decision on the storage form (BLOB, an<br>escaped text form, or refuse and rename) before any<br>code. Renaming the file with #82's output is the<br>workaround. |
 | **p3** |  98 | Backlog |  Database | scan: one writer thread with batched commits, not<br>two connections per file | Two connections per file cost 9.22 ms (measured);<br>batched commits cost 0.012 ms. About 41 hours on<br>`/home2`, small for video. Depends on #97;<br>revertable on its own. |
@@ -18,7 +17,7 @@ at-a-glance ordering view the board doesn't give cleanly.
 
 | Priority | p1 | p2 | p3 | p4 | p5 | — | Total |
 |----------|---:|---:|---:|---:|---:|--:|------:|
-| Open | 1 | 1 | 3 | 1 | 0 | 0 | 6 |
+| Open | 0 | 1 | 3 | 1 | 0 | 0 | 5 |
 
 &nbsp;
 

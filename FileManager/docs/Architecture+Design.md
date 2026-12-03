@@ -1423,3 +1423,47 @@ pass flagged no row in its five windows. A window of all of November flagged
   changes the schema and the skip check of every existing database.
 
 **Related issues:** #97
+
+---
+
+## The removal script tests each copy before it removes it (#100)
+
+**The problem.** The removal script from `report-duplicates` tested only the
+kept file (#90). A copy that was edited, appended to or replaced after the scan
+was removed on the strength of a checksum that no longer described it, and its
+new data was lost.
+
+**The decision.** The script starts with one bash function,
+`unchanged PATH SIZE MTIME_MS`. It passes only a regular file, not a symlink,
+with the recorded size and an mtime within 1 ms of the recorded one. The
+script tests every file with it:
+
+- A kept file that fails skips its whole group, as before. It now also fails
+  on a new mtime with the same size, because then the copies hold the only old
+  version.
+- A copy that fails is kept and reported on stderr, and the script exits 3.
+  The other copies of the group are still removed.
+- A copy that is already gone is passed over without a message, so the same
+  script can run twice and the second run exits 0.
+
+The 1 ms allowance is needed because the two sides round differently. The scan
+stores `int(st_mtime * 1000)` from a float, and GNU `stat -c %.3Y` truncates.
+Measured with coreutils 9.4: an mtime of `.123999999` is stored as `124` and
+printed as `.123`. Without the allowance, unchanged copies were skipped at
+random.
+
+**What was ruled out.**
+
+- *Read each copy again and compare the checksum.* It catches every change,
+  but it reads every copy in full before it removes it, and the script is plain
+  bash with no access to the database. It stays a job for `verify-db`.
+- *Skip the whole group when a copy fails.* The other copies still match the
+  kept file, and keeping them leaves duplicates for no reason.
+- *An exact mtime match.* It skips unchanged copies whenever the float rounds
+  up, as measured above.
+
+**The limits.** A row damaged by the #97 bug passes the test, because its size
+and mtime match the disk. A file whose size and mtime were both put back after
+a change also passes. Only reading the file again catches those cases.
+
+**Related issues:** #100
