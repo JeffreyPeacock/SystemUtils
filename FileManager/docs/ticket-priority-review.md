@@ -3,15 +3,15 @@
 The SystemUtils project board (#14) on GitHub holds the authoritative detail; this doc is the
 at-a-glance ordering view the board doesn't give cleanly.
 
-**Snapshot:** 2026-12-03 11:06 MST · 5 open · all in Backlog
+**Snapshot:** 2026-12-03 12:23 MST · 5 open · all in Backlog
 
-|  Pri   |  #  |  Status |    Area   | Title | Note |
-|:------:|:---:|:-------:|:---------:|-------|------|
-| **p2** |  96 | Backlog |  Database | --prefix matches with SQL LIKE: _ and % are<br>wildcards, and case is ignored | Every `--prefix` query uses `LIKE`, so `_` and `%`<br>are wildcards and ASCII case is ignored. Since #94<br>the removal script of `report-duplicates --prefix`<br>can then hold `rm` lines outside the named tree. |
-| **p3** |  83 | Backlog |  Database | A file whose name is not valid UTF-8 cannot be<br>recorded: sqlite3 rejects the path | sqlite3 encodes a bound `str` as strict UTF-8, so<br>the path is counted as failed and never indexed. It<br>is reported, not silent, and exits 3. Needs an<br>owner decision on the storage form (BLOB, an<br>escaped text form, or refuse and rename) before any<br>code. Renaming the file with #82's output is the<br>workaround. |
-| **p3** |  98 | Backlog |  Database | scan: one writer thread with batched commits, not<br>two connections per file | Two connections per file cost 9.22 ms (measured);<br>batched commits cost 0.012 ms. About 41 hours on<br>`/home2`, small for video. Depends on #97;<br>revertable on its own. |
-| **p3** |  99 | Backlog |  Scanning | Measure scan throughput by --threads on a spinning<br>disk (sdd) | Eight readers on one spinning disk can lower<br>throughput. Desktop-Ops is measuring 8 and 4<br>threads and adds its findings here. |
-| **p4** |  53 | Backlog |    GUI    | New utility: a GUI duplicate browser and editor,<br>separate from the CLI scanner | Carries the decision from #11 — the requirements<br>gap was resolved by making the GUI its own<br>application rather than revising the requirement.<br>Carries the defect from #3 as well: the old GUI<br>wrote `PY_VAR3`, the checkbox object, not a path,<br>so its `rm_commands.txt` was never runnable. Build<br>the path logic outside the widget tree this time.<br>Still needs a name and its own `component:` label. |
+|  Pri   | #  |  Status |   Area   | Title | Note |
+|:------:|:--:|:-------:|:--------:|-------|------|
+| **p2** | 96 | Backlog | Database | --prefix matches with SQL LIKE: _ and % are<br>wildcards, and case is ignored | Every `--prefix` query uses `LIKE`, so `_` and `%`<br>are wildcards and ASCII case is ignored. Since #94<br>the removal script of `report-duplicates --prefix`<br>can then hold `rm` lines outside the named tree. |
+| **p3** | 83 | Backlog | Database | A file whose name is not valid UTF-8 cannot be<br>recorded: sqlite3 rejects the path | sqlite3 encodes a bound `str` as strict UTF-8, so<br>the path is counted as failed and never indexed. It<br>is reported, not silent, and exits 3. Needs an<br>owner decision on the storage form (BLOB, an<br>escaped text form, or refuse and rename) before any<br>code. Renaming the file with #82's output is the<br>workaround. |
+| **p3** | 98 | Backlog | Database | scan: one writer thread with batched commits, not<br>two connections per file | Two connections per file cost 9.22 ms (measured);<br>batched commits cost 0.012 ms. About 41 hours on<br>`/home2`, small for video. Depends on #97;<br>revertable on its own. |
+| **p3** | 99 | Backlog | Scanning | Measure scan throughput by --threads on a spinning<br>disk (sdd) | Eight readers on one spinning disk can lower<br>throughput. Desktop-Ops is measuring 8 and 4<br>threads and adds its findings here. |
+| **p4** | 53 | Backlog |   GUI    | New utility: a GUI duplicate browser and editor,<br>separate from the CLI scanner | Carries the decision from #11 — the requirements<br>gap was resolved by making the GUI its own<br>application rather than revising the requirement.<br>Carries the defect from #3 as well: the old GUI<br>wrote `PY_VAR3`, the checkbox object, not a path,<br>so its `rm_commands.txt` was never runnable. Build<br>the path logic outside the widget tree this time.<br>Still needs a name and its own `component:` label. |
 
 ## Tally
 
