@@ -156,30 +156,54 @@ class ScriptTally:
     bytes_freed: int = 0
 
 
-def group_lines(md5sum: str, rows: Sequence[tuple[str, int]],
+def _unchanged(path: str, size: int, mtime_ms: int) -> str:
+    """The test that `path` is still the file the scan recorded."""
+    return f"unchanged {shell_word(path)} {size} {mtime_ms}"
+
+
+def group_lines(md5sum: str, rows: Sequence[tuple[str, int, int]],
                 keep_prefix: str | None, tally: ScriptTally) -> list[str]:
     """The script lines for one duplicate group.
 
-    `rows` are (path, recorded size), sorted by path (#86). The `rm` lines run
-    only if the kept file is still a regular file, not a symlink, with the size
-    the database recorded (#90). The database can be weeks older than the
-    disk: without this test, a kept file that was moved or deleted after the
-    last scan would leave no copy at all. Size does not prove the contents are
-    the same, but a hash of every kept file would read the whole volume.
+    `rows` are (path, recorded size, recorded mtime in ms), sorted by path
+    (#86). The database can be weeks older than the disk, so every file is
+    tested with `unchanged` (see `script_preamble`) before anything is removed:
+
+    - The kept file (#90). If it is missing or changed, nothing in the group
+      is removed: a kept file moved or deleted after the scan would otherwise
+      leave no copy at all, and a kept file edited after the scan no longer
+      holds the contents the copies hold.
+    - Each copy (#100). A copy edited, appended to or replaced after the scan
+      holds data that the checksum no longer describes, so it is skipped and
+      the other copies of the group are still removed. A copy that is already
+      gone is passed over without a message: there is nothing to protect, and
+      a second run of the same script must not report every copy.
+
+    Each skip prints a SKIPPED line on stderr and counts towards exit 3.
+    Size and mtime do not prove the contents are the same, but a hash of every
+    file would read the whole volume.
     """
-    sizes = dict(rows)
-    keep, remove = choose_keep([path for path, _ in rows], keep_prefix)
+    recorded = {path: (size, mtime) for path, size, mtime in rows}
+    keep, remove = choose_keep([path for path, _, _ in rows], keep_prefix)
     tally.groups += 1
     tally.to_remove += len(remove)
-    tally.bytes_freed += sum(sizes[path] for path in remove)
+    tally.bytes_freed += sum(recorded[path][0] for path in remove)
     kept = shell_word(keep)
     lines = [
         f"#  MD5: {md5sum}",
         f"#  KEEP: {comment_path(keep)}",
-        f'if [ -f {kept} ] && [ ! -L {kept} ] '
-        f'&& [ "$(stat -c %s -- {kept})" = {sizes[keep]} ]; then',
+        f"if {_unchanged(keep, *recorded[keep])}; then",
     ]
-    lines += [f"  {rm_line(path)}" for path in remove]
+    for path in remove:
+        copy = shell_word(path)
+        lines += [
+            f"  if {_unchanged(path, *recorded[path])}; then",
+            f"    {rm_line(path)}",
+            f"  elif [ -e {copy} ] || [ -L {copy} ]; then",
+            f"    printf 'SKIPPED: copy changed since the scan: %s\\n' {copy} >&2",
+            "    skipped=$((skipped + 1))",
+            "  fi",
+        ]
     lines += [
         "else",
         f"  printf 'SKIPPED: kept file missing or changed: %s\\n' {kept} >&2",
@@ -190,13 +214,32 @@ def group_lines(md5sum: str, rows: Sequence[tuple[str, int]],
     return lines
 
 
+# `unchanged PATH SIZE MTIME_MS` succeeds only if PATH is a regular file, not a
+# symlink (`[ -f ]` follows one), with the recorded size and mtime (#90, #100).
+# The scan stores the mtime as int(st_mtime * 1000), from a float, and GNU
+# `stat -c %.3Y` truncates the nanoseconds, so the two can differ by 1 ms for
+# the same file (measured with coreutils 9.4: .123999999 is stored as 124 and
+# printed as .123). A difference of up to 1 ms is therefore the same mtime.
+# Anything that fails, including `stat` itself, is "changed": a skip, never a
+# removal.
+UNCHANGED_FUNCTION = [
+    'unchanged() {',
+    '  [ -f "$1" ] && [ ! -L "$1" ] || return 1',
+    '  local size mtime',
+    '  read -r size mtime < <(stat -c \'%s %.3Y\' -- "$1") || return 1',
+    '  mtime=${mtime/./}',
+    '  [ "$size" = "$2" ] && (( 10#$mtime - $3 <= 1 && $3 - 10#$mtime <= 1 ))',
+    '}',
+]
+
+
 def script_preamble() -> list[str]:
     """The first lines of the script, before the run header.
 
     `LC_ALL=C` makes `rm -v` print the English word `removed` and one known
     quoting form on every machine, so `audit-db` can read the output (#91).
     """
-    return ['#!/bin/bash', 'export LC_ALL=C', 'skipped=0']
+    return ['#!/bin/bash', 'export LC_ALL=C', 'skipped=0', *UNCHANGED_FUNCTION]
 
 
 NO_PREFIX_WARNING = (
@@ -209,14 +252,15 @@ NO_PREFIX_WARNING = (
 def script_closing(tally: ScriptTally) -> list[str]:
     """The summary, as comments, and the exit status of the script.
 
-    The script exits 3 if any group was skipped, so a caller sees it (#90).
+    The script exits 3 if it skipped a group or a copy, so a caller sees it
+    (#90, #100).
     """
     return [
         f"# groups: {tally.groups}, files kept: {tally.groups}, "
         f"files to remove: {tally.to_remove}, "
         f"bytes freed: {tally.bytes_freed}",
         'if [ "$skipped" -ne 0 ]; then',
-        "  printf 'SKIPPED %d group(s): the kept file is missing or changed "
+        "  printf 'SKIPPED %d: a kept file or a copy is missing or changed "
         "since the scan\\n' \"$skipped\" >&2",
         f"  exit {SKIPPED_EXIT}",
         "fi",

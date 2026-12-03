@@ -25,6 +25,7 @@ from src.md5sum import compute_md5, hash_file
 from src.removal import (
     NO_PREFIX_WARNING,
     RM,
+    UNCHANGED_FUNCTION,
     comment_path,
     rm_line,
     shell_word,
@@ -101,8 +102,14 @@ def test_every_line_is_a_comment_a_blank_or_a_known_command(run_cli, tmp_path,
                               "--keep-path-prefix", str(dup_tree.left))
 
     commands = ("#", "export LC_ALL=C", "skipped=0", "if [", "else", "fi",
-                f"  {RM} ", "  printf ", "  skipped=$((", "  exit 3")
-    for line in result.stdout.splitlines():
+                "if unchanged ", "  if unchanged ", f"    {RM} ", "  elif [ -e ",
+                "    printf ", "    skipped=$((", "  fi",
+                "  printf ", "  skipped=$((", "  exit 3")
+    lines = result.stdout.splitlines()
+    function = lines.index("unchanged() {")
+    assert lines[function:function + len(UNCHANGED_FUNCTION)] == UNCHANGED_FUNCTION
+    del lines[function:function + len(UNCHANGED_FUNCTION)]
+    for line in lines:
         assert line == "" or line.startswith(commands), line
 
 
@@ -273,9 +280,10 @@ def test_a_kept_file_with_a_new_size_removes_nothing_in_its_group(
 
 def test_a_kept_file_replaced_by_a_symlink_removes_nothing(run_cli, tmp_path,
                                                           db_path):
-    """`[ -f ]` follows a symlink, and `stat` without `-L` reports the size of
-    the link itself: the length of its target. So the files here are exactly
-    that long, and only `[ ! -L ]` stops the removal of the last copy."""
+    """`[ -f ]` follows a symlink, and `stat` without `-L` reports the size and
+    mtime of the link itself. So the files here are as long as the link's
+    target path, and the link gets the recorded mtime: only `[ ! -L ]` stops
+    the removal of the last copy."""
     a_keep, a_copy = _pair(tmp_path / "t", "a.bin", b"")
     length = len(os.fsencode(a_copy))
     for path in (a_keep, a_copy):
@@ -283,13 +291,130 @@ def test_a_kept_file_replaced_by_a_symlink_removes_nothing(run_cli, tmp_path,
     _record(db_path, a_keep, a_copy)
     _, script = _write_script(run_cli, tmp_path, db_path,
                               "--keep-path-prefix", str(a_keep.parent))
+    recorded = os.stat(a_keep).st_mtime_ns
     a_keep.unlink()
     a_keep.symlink_to(a_copy)
+    os.utime(a_keep, ns=(recorded, recorded), follow_symlinks=False)
     assert os.lstat(a_keep).st_size == length
+    assert os.lstat(a_keep).st_mtime_ns == recorded
 
     ran = _run(script)
 
     assert a_copy.exists()
+    assert ran.returncode == 3
+
+
+# -- each copy is tested too (#100) -----------------------------------------
+
+
+@pytest.fixture
+def three_copies(tmp_path, db_path):
+    """One group: keep/x.bin, and three copies, all with one old mtime."""
+    root = tmp_path / "t"
+    keep = root / "keep" / "x.bin"
+    copies = [root / f"copy{i}" / "x.bin" for i in (1, 2, 3)]
+    for path in (keep, *copies):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"same")
+        os.utime(path, (1_600_000_000, 1_600_000_000))
+    _record(db_path, keep, *copies)
+    return keep, copies
+
+
+def _script(run_cli, tmp_path, db_path, keep):
+    return _write_script(run_cli, tmp_path, db_path,
+                         "--keep-path-prefix", str(keep.parent))[1]
+
+
+@pytest.mark.parametrize("change", ["new size", "new size, old mtime",
+                                    "new mtime", "symlink"])
+def test_a_copy_changed_since_the_scan_is_kept_and_the_others_go(
+        run_cli, tmp_path, db_path, three_copies, change):
+    keep, (first, changed, last) = three_copies
+    script = _script(run_cli, tmp_path, db_path, keep)
+    if change == "new size":
+        changed.write_bytes(b"new data, longer")
+    elif change == "new size, old mtime":                 # touch -r, rsync -t
+        changed.write_bytes(b"new data, longer")
+        os.utime(changed, (1_600_000_000, 1_600_000_000))
+    elif change == "new mtime":
+        changed.write_bytes(b"diff")                      # same size
+    else:
+        changed.unlink()
+        changed.symlink_to(keep)
+
+    ran = _run(script)
+
+    assert os.path.lexists(changed), "a changed copy must not be removed"
+    if change != "symlink":
+        assert changed.read_bytes() != b"same"
+    assert not first.exists() and not last.exists()
+    assert keep.exists()
+    assert f"SKIPPED: copy changed since the scan: {changed}" in ran.stderr
+    assert ran.returncode == 3
+    assert sorted(ran.stdout.splitlines()) == sorted(
+        [f"removed '{first}'", f"removed '{last}'"])
+
+
+def test_a_kept_file_with_a_new_mtime_removes_nothing_in_its_group(
+        run_cli, tmp_path, db_path, three_copies):
+    """Same size, new contents: the copies hold the only old version."""
+    keep, copies = three_copies
+    script = _script(run_cli, tmp_path, db_path, keep)
+    keep.write_bytes(b"edit")
+
+    ran = _run(script)
+
+    assert all(copy.exists() for copy in copies)
+    assert f"SKIPPED: kept file missing or changed: {keep}" in ran.stderr
+    assert ran.returncode == 3
+    assert ran.stdout == ""
+
+
+def test_a_copy_already_gone_is_passed_over_and_a_second_run_is_quiet(
+        run_cli, tmp_path, db_path, three_copies):
+    keep, (first, gone, last) = three_copies
+    script = _script(run_cli, tmp_path, db_path, keep)
+    gone.unlink()
+
+    ran = _run(script)
+    again = _run(script)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stderr == ""
+    assert not first.exists() and not last.exists()
+    assert (again.returncode, again.stdout, again.stderr) == (0, "", "")
+
+
+def test_an_mtime_the_scan_rounded_up_is_still_the_same_file(run_cli, tmp_path,
+                                                            db_path):
+    """The scan stores int(st_mtime * 1000) from a float: .123999999 becomes
+    124. `stat -c %.3Y` truncates it to .123. The copy must still go."""
+    keep, copy = _pair(tmp_path / "t", "r.bin", b"r")
+    ns = 1_700_000_000_123_999_999
+    for path in (keep, copy):
+        os.utime(path, ns=(ns, ns))
+    _record(db_path, keep, copy)
+    stored = find_duplicate_groups(db_path)
+    assert {mtime for rows in stored.values() for _p, _s, mtime in rows} == {
+        1_700_000_000_124}
+    script = _script(run_cli, tmp_path, db_path, keep)
+
+    ran = _run(script)
+
+    assert ran.returncode == 0, ran.stderr
+    assert not copy.exists()
+
+
+def test_an_mtime_two_milliseconds_off_is_a_change(run_cli, tmp_path, db_path,
+                                                   three_copies):
+    keep, (first, moved, last) = three_copies
+    script = _script(run_cli, tmp_path, db_path, keep)
+    os.utime(moved, ns=(1_600_000_000_002_000_000, 1_600_000_000_002_000_000))
+
+    ran = _run(script)
+
+    assert moved.exists()
     assert ran.returncode == 3
 
 
@@ -310,14 +435,18 @@ def test_a_path_that_starts_with_a_dash_gets_a_separator():
     assert rm_line("/x") == f"{RM} '/x'"
 
 
-def test_find_duplicate_groups_carries_sizes_in_path_order(db_path, tmp_path):
+def test_find_duplicate_groups_carries_sizes_and_mtimes_in_path_order(db_path,
+                                                                     tmp_path):
     keep, copy = _pair(tmp_path / "t", "s.bin", b"12345")
+    for path in (keep, copy):
+        os.utime(path, (1_600_000_000.5, 1_600_000_000.5))
     _record(db_path, keep, copy)
 
     groups = find_duplicate_groups(db_path)
     under = find_duplicate_groups(db_path, prefix=str(tmp_path / "t"))
 
-    expected = [(str(copy), 5), (str(keep), 5)]   # copy/ sorts before keep/
+    # copy/ sorts before keep/
+    expected = [(str(copy), 5, 1_600_000_000_500), (str(keep), 5, 1_600_000_000_500)]
     assert list(groups.values()) == [expected]
     assert list(under.values()) == [expected]
     assert os.path.getsize(keep) == 5
