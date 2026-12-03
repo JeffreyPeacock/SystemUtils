@@ -1366,3 +1366,60 @@ walks nothing else. `src/removed_log.py`.
   operator who gives them expects an effect. The combination exits 1.
 
 **Related issues:** #85, #89, #91
+
+---
+
+## The size and mtime come from the file that was hashed (#97)
+
+**Problem.** `store_file_info` read a file's size and mtime by path after the
+hash. If the file changed during the read, the row held a checksum of the old
+contents, or of a mix of old and new blocks, with the size and mtime of the
+new version. The skip check compares only size and mtime, so every later
+`scan` and `audit-db` skipped the file and the wrong checksum stayed. Only
+`verify-db` could find it. On mahtoh the nightly `rsync -av` into `/home2/jeffp`
+ran during the `/home2` scans, so the case was not only theoretical.
+
+**Decision.** `hash_file` (`src/md5sum.py`) returns the checksum with the size
+and mtime from the `fstat` of the open descriptor, taken before the first
+read. `store_file_info` stores those and reads nothing by path. After the last
+read the descriptor is checked again, and a change raises
+`FileChangedWhileHashed`:
+
+- A change of size or mtime is a write during the read.
+- A change of ctime alone is a write whose mtime was set back (`touch -r`).
+  A program cannot set the ctime.
+- A change of ctime on a file with no link left is not a change. A rename over
+  the path, or a delete, unlinks the old file and changes its ctime, but nothing
+  wrote to it. The descriptor kept the old file, so its checksum, size and mtime
+  agree, and the next scan sees the new file at the path. Without this, every
+  file that rsync replaced during a scan would be a failure.
+
+`FileChangedWhileHashed` is an `OSError`, so every caller that counts a read
+error as a failure counts it too. `scan` lists the file and exits 3, and
+nothing is stored, so the next scan reads it again. `verify-db` counts it as
+unreadable, not as a mismatch: a checksum of no version is not evidence of
+corruption. The stored mtime keeps the form `int(st_mtime * 1000)`, so no
+existing database is rehashed.
+
+**The rows damaged before the fix** are found by `scripts/find_damaged_rows.py`
+(PR #101), agreed with Desktop-Ops on #97. A damaged row's file changed during
+a run, so the run windows narrow the audit to one `lstat` per row: the ctime
+inside a window with the size and mtime unchanged, or the stored mtime inside
+a window. `--rehash` reads only the flagged files. On 2026-12-02 the `Video.db`
+pass flagged no row in its five windows. A window of all of November flagged
+13,848 rows, so the test can fire on that database.
+
+**What was ruled out.**
+
+- *Read the size and mtime by path before the hash.* The path can name a
+  different file by the time it is opened. Only the descriptor names the file
+  that is read.
+- *Retry the hash until two reads agree.* A file that is written steadily, such
+  as a log, would keep a worker busy. One failure, and a read on the next scan,
+  is bounded.
+- *Treat a rename over the path as a failure.* Correct but noisy: the checksum
+  of the old file is consistent, and the next scan records the new one.
+- *Store the ctime.* It would let a later scan detect such a change, but it
+  changes the schema and the skip check of every existing database.
+
+**Related issues:** #97
