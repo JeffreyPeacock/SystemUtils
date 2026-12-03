@@ -118,13 +118,18 @@ require *path*.
   that prefix — and note that **--min-duplicates** is then not applied, because the two
   are separate queries.
 
-  The database can be older than the disk, so the **rm** lines of a group run only if
-  the kept file is still a regular file, not a symbolic link, with the size the database
-  recorded. Otherwise the script removes nothing in that group, writes `SKIPPED: kept
-  file missing or changed: ...` to standard error, and continues. **The script exits 3
-  if it skipped a group.** Its standard output holds only the `removed '...'` lines of
-  **rm -v**. The script sets **LC_ALL=C**, so that output has the same form on every
-  machine.
+  The database can be older than the disk, so the script tests each file before it
+  removes anything. A file passes only if it is still a regular file, not a symbolic
+  link, with the size and the modification time the database recorded. The modification
+  time can differ by 1 ms, because the scan stores it from a floating-point value and
+  **stat** truncates it. If the kept file fails, the script removes nothing in that
+  group and writes `SKIPPED: kept file missing or changed: ...` to standard error. If a
+  copy fails, the script keeps that copy, writes `SKIPPED: copy changed since the scan:
+  ...`, and still removes the other copies of the group. A copy that is already gone is
+  passed over without a message, so the same script can run twice. **The script exits 3
+  if it skipped a group or a copy.** Its standard output holds only the `removed '...'`
+  lines of **rm -v**. The script sets **LC_ALL=C**, so that output has the same form on
+  every machine.
 
 - **audit-db**
 

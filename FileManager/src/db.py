@@ -525,14 +525,14 @@ def find_duplicates_under_prefix(db_path, prefix):
 
 
 def find_duplicate_groups(db_path, min_count=2, prefix=None):
-    """Duplicate groups with the recorded size of each path, for the removal
-    script (#89, #90).
+    """Duplicate groups with the recorded size and mtime of each path, for the
+    removal script (#89, #90, #100).
 
     The same groups as `find_duplicates_with_min_count` (no `prefix`) or
     `find_duplicates_under_prefix` (with `prefix`, where `min_count` is not
     applied and a group needs two paths under the prefix), in the same order:
-    by checksum, then by path in byte order (#86). The script needs each size
-    twice: the guard compares the kept file with its recorded size, and the
+    by checksum, then by path in byte order (#86). The script tests every file
+    against its recorded size and mtime before it removes a copy, and the
     summary adds up the bytes the removal frees.
 
     Args:
@@ -541,12 +541,14 @@ def find_duplicate_groups(db_path, min_count=2, prefix=None):
         prefix (str | None): Restrict the groups to paths under this prefix.
 
     Returns:
-        dict: keys are MD5 checksums, values are lists of (path, size).
+        dict: keys are MD5 checksums, values are lists of
+            (path, size, mtime in ms), the mtime in the stored form.
     """
     if prefix:
         rows = _read_all(
             db_path,
-            "SELECT md5sum, path, size FROM files WHERE path LIKE ? "
+            "SELECT md5sum, path, size, last_modified FROM files "
+            "WHERE path LIKE ? "
             "ORDER BY md5sum, path",
             (f"{prefix}%",),
             description="find duplicate groups under a prefix",
@@ -556,7 +558,7 @@ def find_duplicate_groups(db_path, min_count=2, prefix=None):
         rows = _read_all(
             db_path,
             '''
-            SELECT md5sum, path, size FROM files
+            SELECT md5sum, path, size, last_modified FROM files
             WHERE md5sum IN (
                 SELECT md5sum FROM files
                 GROUP BY md5sum HAVING COUNT(*) >= ?
@@ -567,9 +569,10 @@ def find_duplicate_groups(db_path, min_count=2, prefix=None):
             description="find duplicate groups",
         )
         minimum = 1
-    groups: dict[str, list[tuple[str, int]]] = {}
-    for md5sum, path, size in rows:
-        groups.setdefault(md5sum, []).append((path, size))
+    groups: dict[str, list[tuple[str, int, int]]] = {}
+    for md5sum, path, size, last_modified in rows:
+        groups.setdefault(md5sum, []).append(
+            (path, size, int(float(last_modified))))
     return {md5sum: members for md5sum, members in groups.items()
             if len(members) >= minimum}
 
