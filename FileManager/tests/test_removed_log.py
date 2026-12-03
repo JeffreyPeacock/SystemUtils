@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from src.db import store_file_info, with_connection
-from src.md5sum import compute_md5
+from src.md5sum import compute_md5, hash_file
 from src.removed_log import audit_removed_log, decode_shell_word, parse_removed_line
 
 
@@ -32,7 +32,7 @@ def _paths(db_path: str) -> set[str]:
 
 def _record(db_path: str, *paths: Path) -> None:
     for path in paths:
-        store_file_info(db_path, str(path), compute_md5(str(path)))
+        store_file_info(db_path, str(path), hash_file(str(path)))
 
 
 # -- the decoder ------------------------------------------------------------

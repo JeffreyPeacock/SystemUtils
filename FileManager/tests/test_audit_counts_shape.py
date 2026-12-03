@@ -19,7 +19,7 @@ import pytest
 
 from src.db import AuditCounts, audit_db, initialize_db, store_file_info
 from src.file_ops import process_file
-from src.md5sum import compute_md5
+from src.md5sum import compute_md5, hash_file
 
 
 @pytest.fixture
@@ -30,7 +30,7 @@ def audited(tmp_path):
 
     target = tmp_path / "recorded.txt"
     target.write_text("content")
-    store_file_info(db_path, str(target), compute_md5(str(target)))
+    store_file_info(db_path, str(target), hash_file(str(target)))
 
     return audit_db(db_path, 2, process_file)
 

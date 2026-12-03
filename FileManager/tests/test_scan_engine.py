@@ -14,7 +14,7 @@ recorded beside the setting.
 
 **The skip check.** `process_file` returns without hashing when the recorded
 size and mtime both match, which is what makes rescanning a large tree cheap.
-Its two halves are covered here by counting calls to `compute_md5` -- asserting
+Its two halves are covered here by counting calls to `hash_file` -- asserting
 on the stored row cannot tell "skipped" from "rehashed to the same value".
 """
 
@@ -31,15 +31,15 @@ from src.md5sum import compute_md5
 
 @pytest.fixture
 def count_hashes(monkeypatch):
-    """Count compute_md5 calls made through file_ops, still hashing for real."""
+    """Count hash_file calls made through file_ops, still hashing for real."""
     calls: list[str] = []
-    real = file_ops.compute_md5
+    real = file_ops.hash_file
 
     def counting(path):
         calls.append(path)
         return real(path)
 
-    monkeypatch.setattr(file_ops, "compute_md5", counting)
+    monkeypatch.setattr(file_ops, "hash_file", counting)
     return calls
 
 

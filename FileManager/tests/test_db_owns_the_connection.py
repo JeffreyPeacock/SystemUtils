@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from src import db, reporting
+from src.md5sum import hash_file
 
 SRC = Path(__file__).resolve().parent.parent / "src"
 
@@ -151,7 +152,7 @@ def test_reporting_still_reads_what_the_scan_wrote(db_path, dup_tree):
     unique files, and a size total of (n-1) x size per group.
     """
     for path in dup_tree.all_files():
-        db.store_file_info(db_path, str(path), db.compute_md5(str(path)))
+        db.store_file_info(db_path, str(path), hash_file(str(path)))
 
     per_path = dict(db.count_duplicates_per_path(db_path))
     for left, right in dup_tree.duplicated:

@@ -16,7 +16,7 @@ from __future__ import annotations
 import pytest
 
 from src.db import find_duplicates_with_min_count, store_file_info
-from src.md5sum import compute_md5
+from src.md5sum import compute_md5, hash_file
 
 
 @pytest.fixture
@@ -30,7 +30,7 @@ def three_and_two(db_path, dup_tree):
     third.write_bytes(left_one.read_bytes())
 
     for path in [*dup_tree.all_files(), third]:
-        store_file_info(db_path, str(path), compute_md5(str(path)))
+        store_file_info(db_path, str(path), hash_file(str(path)))
 
     triplet_md5 = compute_md5(str(left_one))
     pair_md5 = compute_md5(str(dup_tree.duplicated[1][0]))

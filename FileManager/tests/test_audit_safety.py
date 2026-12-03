@@ -11,7 +11,7 @@ import os
 import pytest
 
 from src.db import audit_db, get_all_files_info, looks_like_a_missing_volume, store_file_info
-from src.md5sum import compute_md5
+from src.md5sum import compute_md5, hash_file
 
 
 def _noop_process_file(file_path, db_path):
@@ -20,7 +20,7 @@ def _noop_process_file(file_path, db_path):
 
 def _record_tree(db_path, tree):
     for path in tree.all_files():
-        store_file_info(db_path, str(path), compute_md5(str(path)))
+        store_file_info(db_path, str(path), hash_file(str(path)))
 
 
 def _paths(db_path):

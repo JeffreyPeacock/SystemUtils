@@ -251,22 +251,26 @@ def iter_recorded_checksums(db_path, prefix=None, page_size=VERIFY_PAGE_SIZE):
         after = page[-1][0]
 
 
-def store_file_info(db_path, path, md5sum):
+def store_file_info(db_path, path, hashed):
     """
     Store or update the information of a file in the database.
+
+    The size and mtime are the ones `hash_file` read from the open descriptor,
+    with the checksum (#97). Nothing is read by path here: before #97 the size
+    and mtime were read by path after the hash, so a file that changed during
+    the read was stored with a checksum of other contents and a matching
+    (size, mtime), and every later scan skipped it.
 
     Args:
         db_path (str): The path to the database file.
         path (str): The path to the file.
-        md5sum (str): The MD5 checksum of the file.
+        hashed (FileHash): The checksum, size and mtime from `hash_file`.
     """
-    size = os.path.getsize(path)
-    last_modified = get_file_mtime_in_ms(path)  # Use the utility function
     def work(conn):
         conn.execute('''
             INSERT INTO files (path, md5sum, size, last_modified) VALUES (?, ?, ?, ?)
             ON CONFLICT(path) DO UPDATE SET md5sum=excluded.md5sum, size=excluded.size, last_modified=excluded.last_modified
-        ''', (path, md5sum, size, last_modified))
+        ''', (path, hashed.md5, hashed.size, hashed.mtime_ms))
 
     with_connection(db_path, work, commit=True,
                     description=f"store file info for {path}")

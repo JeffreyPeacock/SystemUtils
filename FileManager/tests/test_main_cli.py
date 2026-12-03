@@ -92,10 +92,10 @@ def test_db_path_naming_a_file_is_used_as_given(run_cli, tmp_path):
 
 def test_get_file_info_reports_a_recorded_file(run_cli, db_path, dup_tree):
     from src.db import store_file_info
-    from src.md5sum import compute_md5
+    from src.md5sum import compute_md5, hash_file
 
     path = dup_tree.left / "unique-left.txt"
-    store_file_info(db_path, str(path), compute_md5(str(path)))
+    store_file_info(db_path, str(path), hash_file(str(path)))
 
     result = run_cli("get-file-info", str(path), "--db-path", db_path)
 
@@ -123,13 +123,13 @@ def test_scan_then_report_duplicates_finds_the_pair(run_cli, db_path, dup_tree):
 def test_remove_record_dispatch_is_literal_by_default(run_cli, db_path, dup_tree):
     """#1's fix, reached through the CLI rather than the function."""
     from src.db import get_all_files_info, store_file_info
-    from src.md5sum import compute_md5
+    from src.md5sum import compute_md5, hash_file
 
     target = dup_tree.left / "unique-left.txt"
     sibling = dup_tree.left / "unique-left.txt.bak"
     sibling.write_bytes(b"a sibling whose path starts with the target's\n")
     for path in (target, sibling):
-        store_file_info(db_path, str(path), compute_md5(str(path)))
+        store_file_info(db_path, str(path), hash_file(str(path)))
 
     run_cli("remove-record", str(target), "--db-path", db_path)
 
@@ -140,10 +140,10 @@ def test_remove_record_dispatch_is_literal_by_default(run_cli, db_path, dup_tree
 def test_remove_record_regex_flag_takes_a_pattern(run_cli, db_path, dup_tree):
     import re
     from src.db import get_all_files_info, store_file_info
-    from src.md5sum import compute_md5
+    from src.md5sum import compute_md5, hash_file
 
     for path in (dup_tree.left / "unique-left.txt", dup_tree.right / "unique-right.txt"):
-        store_file_info(db_path, str(path), compute_md5(str(path)))
+        store_file_info(db_path, str(path), hash_file(str(path)))
 
     run_cli("remove-record", re.escape(str(dup_tree.left)) + "/.*",
             "--regex", "--db-path", db_path)

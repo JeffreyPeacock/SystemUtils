@@ -12,7 +12,7 @@ from src.db import (
     store_file_info, check_for_duplicates, get_file_info,
     count_paths_with_prefix, iter_recorded_checksums,
 )
-from src.md5sum import compute_md5
+from src.md5sum import compute_md5, hash_file
 from src.utils import display_path, is_valid_utf8, name_to_rename, shell_quoted
 from src.regular_files import (
     NotARegularFile, SkippedEntries, file_kind, require_regular_file,
@@ -275,11 +275,11 @@ def process_file(file_path, db_path):
             return 'skipped'
 
     start_time = time.time()
-    md5sum = compute_md5(file_path)
+    hashed = hash_file(file_path)
     end_time = time.time()
     duration_ms = int((end_time - start_time) * 1000)
 
-    store_file_info(db_path, file_path, md5sum)
+    store_file_info(db_path, file_path, hashed)
     logging.info(f"PROCESSED: {file_path}")
     return 'hashed'
 

@@ -17,12 +17,12 @@ import pytest
 
 from src import reporting
 from src.db import get_all_files_info, store_file_info
-from src.md5sum import compute_md5
+from src.md5sum import compute_md5, hash_file
 
 
 def _record(db_path, *paths):
     for path in paths:
-        store_file_info(db_path, str(path), compute_md5(str(path)))
+        store_file_info(db_path, str(path), hash_file(str(path)))
 
 
 # -- scan_dir_report: it must terminate (#43) ------------------------------

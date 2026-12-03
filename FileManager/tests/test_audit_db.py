@@ -6,7 +6,7 @@ import shutil
 from unittest.mock import patch
 from src.main import audit_db
 from src.db import initialize_db, remove_record_by_path, store_file_info
-from src.md5sum import compute_md5
+from src.md5sum import compute_md5, hash_file
 
 
 class TestAuditDB(unittest.TestCase):
@@ -40,8 +40,7 @@ class TestAuditDB(unittest.TestCase):
             f.write('test content')
 
         # Use store_file_info to insert file info into the database
-        md5sum = compute_md5(file_path)
-        store_file_info(self.db_path, file_path, md5sum)
+        store_file_info(self.db_path, file_path, hash_file(file_path))
 
         os.remove(file_path)  # Remove the file to simulate a missing file
 

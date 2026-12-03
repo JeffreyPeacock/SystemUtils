@@ -13,7 +13,7 @@ from src.db import (
     remove_record_by_path, remove_records_by_regex, get_md5_by_path,
     check_for_duplicates, find_duplicates_with_min_count, audit_db
 )
-from src.md5sum import compute_md5
+from src.md5sum import compute_md5, hash_file
 from src.utils import get_file_mtime_in_ms
 
 class TestDBFunctions(unittest.TestCase):
@@ -52,7 +52,7 @@ class TestDBFunctions(unittest.TestCase):
     def test_store_file_info(self):
         file_name = 'test-file.txt'
         file_path = os.path.join(self.test_data_dir, file_name)
-        store_file_info(self.db_path, file_path, compute_md5(file_path))
+        store_file_info(self.db_path, file_path, hash_file(file_path))
         self.cursor.execute('SELECT * FROM files WHERE path = ?', (file_path,))
         result = self.cursor.fetchone()
         self.assertIsNotNone(result)
@@ -61,7 +61,7 @@ class TestDBFunctions(unittest.TestCase):
     def test_get_file_info(self):
         file_name = 'test-file.txt'
         file_path = os.path.join(self.test_data_dir, file_name)
-        store_file_info(self.db_path, file_path, compute_md5(file_path))
+        store_file_info(self.db_path, file_path, hash_file(file_path))
         file_info = get_file_info(self.db_path, file_path)
         self.assertIsNotNone(file_info)
         self.assertEqual(file_info[0], os.path.getsize(file_path))
@@ -70,7 +70,7 @@ class TestDBFunctions(unittest.TestCase):
     def test_get_all_files_info(self):
         file_name = 'test-file.txt'
         file_path = os.path.join(self.test_data_dir, file_name)
-        store_file_info(self.db_path, file_path, compute_md5(file_path))
+        store_file_info(self.db_path, file_path, hash_file(file_path))
         files_info = get_all_files_info(self.db_path)
         self.assertEqual(len(files_info), 1)
         self.assertIn((file_path, os.path.getsize(file_path), get_file_mtime_in_ms(file_path)), files_info)
@@ -78,7 +78,7 @@ class TestDBFunctions(unittest.TestCase):
     def test_remove_file_info(self):
         file_name = 'test-file.txt'
         file_path = os.path.join(self.test_data_dir, file_name)
-        store_file_info(self.db_path, file_path, compute_md5(file_path))
+        store_file_info(self.db_path, file_path, hash_file(file_path))
         remove_record_by_path(self.db_path, file_path)
         self.cursor.execute('SELECT * FROM files WHERE path = ?', (file_path,))
         result = self.cursor.fetchone()
@@ -87,7 +87,7 @@ class TestDBFunctions(unittest.TestCase):
     def test_remove_files_by_regex(self):
         file_name = 'test-file.txt'
         file_path = os.path.join(self.test_data_dir, file_name)
-        store_file_info(self.db_path, file_path, compute_md5(file_path))
+        store_file_info(self.db_path, file_path, hash_file(file_path))
         remove_records_by_regex(self.db_path, r'.*test-file\.txt$')
         self.cursor.execute('SELECT * FROM files WHERE path = ?', (file_path,))
         result = self.cursor.fetchone()
@@ -96,14 +96,14 @@ class TestDBFunctions(unittest.TestCase):
     def test_get_md5_by_path(self):
         file_name = 'test-file.txt'
         file_path = os.path.join(self.test_data_dir, file_name)
-        store_file_info(self.db_path, file_path, compute_md5(file_path))
+        store_file_info(self.db_path, file_path, hash_file(file_path))
         retrieved_md5sum = get_md5_by_path(self.db_path, file_path)
         self.assertEqual(retrieved_md5sum, compute_md5(file_path))
 
     def test_audit_db(self):
         file_name = 'test-file.txt'
         file_path = os.path.join(self.test_data_dir, file_name)
-        store_file_info(self.db_path, file_path, compute_md5(file_path))
+        store_file_info(self.db_path, file_path, hash_file(file_path))
         def mock_process_file(file_path, db_path):
             pass
         audit_db(self.db_path, num_threads=2, process_file=mock_process_file)
@@ -123,9 +123,10 @@ class TestDBFunctions(unittest.TestCase):
 
 def test_check_for_duplicates_finds_both_copies(db_path, dup_tree):
     left, right = dup_tree.duplicated[0]
-    md5sum = compute_md5(str(left))
-    store_file_info(db_path, str(left), md5sum)
-    store_file_info(db_path, str(right), compute_md5(str(right)))
+    hashed = hash_file(str(left))
+    md5sum = hashed.md5
+    store_file_info(db_path, str(left), hashed)
+    store_file_info(db_path, str(right), hash_file(str(right)))
 
     found = {row[0] for row in check_for_duplicates(db_path, md5sum)}
 
@@ -135,7 +136,7 @@ def test_check_for_duplicates_finds_both_copies(db_path, dup_tree):
 def test_find_duplicates_groups_every_shared_pair(db_path, dup_tree):
     """Each duplicated pair forms its own group; the unique files form none."""
     for path in dup_tree.all_files():
-        store_file_info(db_path, str(path), compute_md5(str(path)))
+        store_file_info(db_path, str(path), hash_file(str(path)))
 
     duplicates = find_duplicates_with_min_count(db_path, min_count=2)
 
@@ -147,8 +148,8 @@ def test_find_duplicates_groups_every_shared_pair(db_path, dup_tree):
 
 def test_find_duplicates_survives_a_comma_in_the_path(db_path, dup_tree):
     left, right = dup_tree.comma_pair
-    store_file_info(db_path, str(left), compute_md5(str(left)))
-    store_file_info(db_path, str(right), compute_md5(str(right)))
+    store_file_info(db_path, str(left), hash_file(str(left)))
+    store_file_info(db_path, str(right), hash_file(str(right)))
 
     duplicates = find_duplicates_with_min_count(db_path, min_count=2)
 
@@ -184,7 +185,7 @@ if __name__ == '__main__':
 
 
 def _record(db, path):
-    store_file_info(db, str(path), compute_md5(str(path)))
+    store_file_info(db, str(path), hash_file(str(path)))
 
 
 def _paths(db):
