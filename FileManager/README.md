@@ -56,6 +56,11 @@ python src/main.py --db-path /path/to/db.db report-duplicates \
 bash remove.sh > removed.log
 # Then remove the rows of the files the script removed.
 python src/main.py --db-path /path/to/db.db audit-db --removed-log removed.log
+
+# Find rows that #97 may have damaged (read-only; one --window per run)
+sudo scripts/find_damaged_rows.py --db /path/to/db.db \
+    --window 2026-11-20T18:00:11-07:00 2026-11-23T21:32:44-07:00 --rehash
+
 python src/main.py --db-path /path/to/db.db report-duplicate-sizes
 python src/main.py --db-path /path/to/db.db report-prefix-count --prefix /mnt/x
 
@@ -217,6 +222,7 @@ The output of this tool is a list of files a human may then delete, so these are
 worth reading first. The full list is in `CLAUDE.md`.
 
 - **`audit-db` deletes rows, so run it with `--dry-run` first.** It keeps rows whose *directory* is also missing and reports them as `SUSPECT`, so a volume that failed to mount no longer empties its subtree. The trade: a directory you genuinely deleted also survives — `--prune-missing-dirs` removes those on purpose.
+- **A row can hold a wrong checksum with the right size and mtime** (#97). If a file changed while a scan hashed it, the row kept a checksum of the old contents, and later scans skip it. Before you act on a duplicate report from such a database, run `scripts/find_damaged_rows.py` with the time window of every run that stored checksums. It lists the candidates, and `--rehash` names the damaged rows.
 - **`remove-record` is literal by default.** `--regex` opts in, and the pattern must match the whole path, so deleting a subtree is explicit: `'/a/b/.*'`.
 - **`--min-duplicates` counts copies** — the default is 2, meaning a file and at least one other like it. It was off by one until #6.
 - **`scan-unique-files` writes `.processed_files.txt` into the directory it is scanning** as a resume log. Delete it to force a full recheck. The log lands inside the scanned tree, so the next run finds and checks it like any other file.
