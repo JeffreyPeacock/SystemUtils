@@ -74,15 +74,22 @@ def get_file_mtime_in_ms(file_path):
     """
     return int(os.path.getmtime(file_path) * 1000)
 
-def get_files_with_md5(directory):
+def get_files_with_md5(directory, min_size=0, below_min_size=None):
     """Map every regular file under `directory` to its MD5 checksum.
 
     Anything else -- a symlink, a device, a FIFO, a socket -- is not read, and
-    is logged and counted instead (#74).
+    is logged and counted instead (#74). A file smaller than `min_size` bytes
+    is not read either, and is appended to `below_min_size` when a list is
+    given (#104).
     """
     files_md5 = {}
     skipped = SkippedEntries()
+    if below_min_size is None:
+        below_min_size = []
     for file_path in walk_regular_files(directory, skipped):
+        if min_size > 0 and os.lstat(file_path).st_size < min_size:
+            below_min_size.append(file_path)
+            continue
         files_md5[file_path] = compute_md5(file_path)
     not_regular = skipped.summary_line()
     if not_regular:

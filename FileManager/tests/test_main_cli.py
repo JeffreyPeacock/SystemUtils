@@ -54,7 +54,7 @@ def test_report_files_for_prefix_requires_prefix(run_cli, db_path):
 
 @pytest.mark.parametrize("extra", [[], ["--dirA", "/tmp"], ["--dirB", "/tmp"]])
 def test_compare_directories_requires_both_dirs(run_cli, extra):
-    result = run_cli("compare-directories", *extra)
+    result = run_cli("--min-size", "0", "compare-directories", *extra)
     assert "--dirA and --dirB arguments are required" in result
     assert result.exit_code == 1
 
@@ -112,9 +112,9 @@ def test_get_file_info_on_an_unknown_path_says_so(run_cli, db_path):
 
 def test_scan_then_report_duplicates_finds_the_pair(run_cli, db_path, dup_tree):
     left, right = dup_tree.duplicated[0]
-    run_cli("scan", f"{left},{right}", "--db-path", db_path)
+    run_cli("--min-size", "0", "scan", f"{left},{right}", "--db-path", db_path)
 
-    result = run_cli("report-duplicates", "--db-path", db_path)
+    result = run_cli("--min-size", "0", "report-duplicates", "--db-path", db_path)
 
     assert str(left) in result
     assert str(right) in result

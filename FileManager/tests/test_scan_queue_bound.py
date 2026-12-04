@@ -86,7 +86,7 @@ def gate():
 def _gated_process_file(gate, seen):
     lock = threading.Lock()
 
-    def process_file(path, db_path):
+    def process_file(path, db_path, *_):
         gate.wait()
         with lock:
             seen.append(path)

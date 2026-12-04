@@ -46,12 +46,15 @@ the orientation version.
 All commands run from this directory.
 
 ```bash
-# Build or update the database over one or more trees
-python src/main.py --threads 8 --db-path /path/to/db.db scan /dir/one,/dir/two
+# Build or update the database over one or more trees. --min-size is required
+# here and in every action that compares checksums: 0 records every file, 1
+# leaves out empty files, which all have the same MD5. Put options before the
+# action: the bundle's Python 3.12 rejects an option between action and path.
+python src/main.py --threads 8 --db-path /path/to/db.db --min-size 1 scan /dir/one,/dir/two
 
 # Report the duplicates as a bash removal script that keeps the copy under
 # one directory. Read the KEEP lines before you run it.
-python src/main.py --db-path /path/to/db.db report-duplicates \
+python src/main.py --db-path /path/to/db.db --min-size 1 report-duplicates \
     --keep-path-prefix /mnt/organized > remove.sh
 bash remove.sh > removed.log
 # Then remove the rows of the files the script removed.
@@ -196,7 +199,7 @@ from the pyenv shim, so it silently runs a different interpreter or none at all.
 
 ```sh
 scripts/build-pyz.sh      # -> dist/FileManager.pyz, about 96K
-sudo ./dist/FileManager.pyz --threads 8 --db-path /var/lib/filemanager/home2.db scan /home2
+sudo ./dist/FileManager.pyz --threads 8 --db-path /var/lib/filemanager/home2.db --min-size 0 scan /home2
 ```
 
 `scripts/build-pyz.sh` uses `python -m zipapp` from the standard library and

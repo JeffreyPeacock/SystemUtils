@@ -24,6 +24,8 @@ RETRY_DELAY = 0.1  # Delay between retries in seconds
 STATUS_UNIQUE = "unique"
 STATUS_NOT_UNIQUE = "not_unique"
 STATUS_UNREADABLE = "unreadable"
+# Never written to the resume log: it answers nothing about uniqueness (#104).
+STATUS_BELOW_MIN_SIZE = "below_min_size"
 VERDICT_STATUSES = frozenset({STATUS_UNIQUE, STATUS_NOT_UNIQUE})
 
 
@@ -102,6 +104,43 @@ def _read_all(db_path, sql, params=(), *, description="read"):
     def work(conn):
         return conn.execute(sql, params).fetchall()
     return with_connection(db_path, work, description=description)
+
+
+def size_condition(min_size):
+    """The SQL condition and parameters that keep rows of `min_size` bytes or
+    more (#104, #105, #106).
+
+    Every empty file has the same MD5, so without a floor every empty file is
+    a "duplicate" of every other one. 0 applies no condition at all, so a run
+    with `--min-size 0` reads exactly the rows it read before the option
+    existed, NULL sizes included. Above 0, a row whose size is NULL is unknown
+    and is left out: the reports that use this decide copies and deletions,
+    and a file of unknown size must not be offered for either.
+
+    Returns:
+        tuple: (condition, params). The condition is '' or starts with AND.
+    """
+    if min_size > 0:
+        return " AND COALESCE(size, -1) >= ?", (min_size,)
+    return "", ()
+
+
+def count_below_min_size(db_path, min_size, prefix=None):
+    """How many recorded rows `size_condition(min_size)` leaves out, under
+    `prefix` if one is given. 0 when `min_size` is 0.
+
+    Printed by `report-duplicates`, so that a report which left files out says
+    so rather than looking complete.
+    """
+    if min_size <= 0:
+        return 0
+    sql = "SELECT COUNT(*) FROM files WHERE COALESCE(size, -1) < ?"
+    params: tuple = (min_size,)
+    if prefix:
+        sql += " AND path LIKE ?"
+        params += (f"{prefix}%",)
+    return _read_all(db_path, sql, params,
+                     description="count rows below the minimum size")[0][0]
 
 
 def initialize_db(db_path):
@@ -344,21 +383,24 @@ def get_md5_by_path(db_path, file_path):
     )
     return rows[0][0] if rows else None
 
-def check_for_duplicates(db_path, md5sum):
+def check_for_duplicates(db_path, md5sum, min_size=0):
     """
     Check for duplicate files in the database based on the MD5 checksum.
 
     Args:
         db_path (str): The path to the database file.
         md5sum (str): The MD5 checksum to check for duplicates.
+        min_size (int): Leave out rows smaller than this many bytes
+            (`size_condition`).
 
     Returns:
         list: A list of file paths that have the same MD5 checksum.
     """
+    condition, params = size_condition(min_size)
     return _read_all(
         db_path,
-        "SELECT path FROM files WHERE md5sum = ?",
-        (md5sum,),
+        "SELECT path FROM files WHERE md5sum = ?" + condition,
+        (md5sum,) + params,
         description="check for duplicates",
     )
 
@@ -524,7 +566,7 @@ def find_duplicates_under_prefix(db_path, prefix):
     return {md5sum: paths for md5sum, paths in md5_to_paths.items() if len(paths) > 1}
 
 
-def find_duplicate_groups(db_path, min_count=2, prefix=None):
+def find_duplicate_groups(db_path, min_count=2, prefix=None, min_size=0):
     """Duplicate groups with the recorded size and mtime of each path, for the
     removal script (#89, #90, #100).
 
@@ -539,18 +581,23 @@ def find_duplicate_groups(db_path, min_count=2, prefix=None):
         db_path (str): The path to the database file.
         min_count (int): The minimum number of files sharing a checksum.
         prefix (str | None): Restrict the groups to paths under this prefix.
+        min_size (int): Leave out every row smaller than this many bytes,
+            before the groups are formed (#104). Every empty file has the same
+            checksum, so without it the removal script deletes every empty
+            file but one.
 
     Returns:
         dict: keys are MD5 checksums, values are lists of
             (path, size, mtime in ms), the mtime in the stored form.
     """
+    condition, size_params = size_condition(min_size)
     if prefix:
         rows = _read_all(
             db_path,
             "SELECT md5sum, path, size, last_modified FROM files "
-            "WHERE path LIKE ? "
+            "WHERE path LIKE ?" + condition + " "
             "ORDER BY md5sum, path",
-            (f"{prefix}%",),
+            (f"{prefix}%",) + size_params,
             description="find duplicate groups under a prefix",
         )
         minimum = 2
@@ -560,12 +607,12 @@ def find_duplicate_groups(db_path, min_count=2, prefix=None):
             '''
             SELECT md5sum, path, size, last_modified FROM files
             WHERE md5sum IN (
-                SELECT md5sum FROM files
+                SELECT md5sum FROM files WHERE 1 = 1''' + condition + '''
                 GROUP BY md5sum HAVING COUNT(*) >= ?
-            )
+            )''' + condition + '''
             ORDER BY md5sum, path
             ''',
-            (min_count,),
+            size_params + (min_count,) + size_params,
             description="find duplicate groups",
         )
         minimum = 1
@@ -771,7 +818,7 @@ def audit_db(db_path, num_threads, process_file, exclude_prefix=None,
     return counts
 
 
-def scan_and_report_unique_files(directory, db_path, num_threads=4):
+def scan_and_report_unique_files(directory, db_path, num_threads=4, min_size=0):
     """
     Optimized: Scan a directory and report unique files based on their MD5 checksum using multiple threads.
     Persists processed file paths and their uniqueness status in a temporary file to skip reprocessing.
@@ -780,6 +827,11 @@ def scan_and_report_unique_files(directory, db_path, num_threads=4):
         directory (str): The directory to scan.
         db_path (str): The path to the database file.
         num_threads (int): The number of threads to use for concurrent processing.
+        min_size (int): A file smaller than this many bytes is in neither list
+            and is not written to the resume log, and a recorded row smaller
+            than this does not make a file "not unique" (#104). Every empty
+            file has the same checksum, so without it an empty marker file is
+            reported as having a copy elsewhere.
 
     Returns:
         list: A list of unique file paths. Files that could not be read are not
@@ -813,12 +865,15 @@ def scan_and_report_unique_files(directory, db_path, num_threads=4):
 
     unique_files = []
     unreadable_files = []
+    below_min_size = []
 
     def process_file(file_path):
         if file_path in answered:
             return None, None
         try:
-            is_unique = is_file_unique(file_path, db_path)
+            if min_size > 0 and os.lstat(file_path).st_size < min_size:
+                return file_path, STATUS_BELOW_MIN_SIZE
+            is_unique = is_file_unique(file_path, db_path, min_size)
         except UniquenessUnknown as e:
             # Recorded, not silently dropped and not called a duplicate.
             logging.warning(f"UNREADABLE: {file_path} ({e})")
@@ -839,7 +894,11 @@ def scan_and_report_unique_files(directory, db_path, num_threads=4):
         with open(temp_file_path, "a+") as temp_file:  # Open in append mode
             for future in as_completed(future_to_file):
                 file_path, status = future.result()
-                if file_path and status:
+                if status == STATUS_BELOW_MIN_SIZE:
+                    # Not a verdict and not written to the resume log: the
+                    # next run with a lower --min-size must ask again.
+                    below_min_size.append(file_path)
+                elif file_path and status:
                     processed_files[file_path] = status
                     if status == STATUS_UNIQUE:
                         unique_files.append(file_path)
@@ -853,6 +912,10 @@ def scan_and_report_unique_files(directory, db_path, num_threads=4):
 
     print()  # Move to the next line after processing
     logging.info(f"Unique files found: {len(unique_files)}")
+    if min_size > 0:
+        # stdout, beside the list: a list that left files out says so.
+        print(f"{len(below_min_size)} file(s) smaller than {min_size} bytes "
+              f"(--min-size) were not checked and are in neither list")
     not_regular = skipped.summary_line()
     if not_regular:
         logging.warning(f"{not_regular} -- in neither list")
@@ -872,7 +935,7 @@ def scan_and_report_unique_files(directory, db_path, num_threads=4):
     return unique_files
 
 
-def is_file_unique(file_path, db_path):
+def is_file_unique(file_path, db_path, min_size=0):
     """
     Check if a file is unique by comparing its MD5 checksum with the database.
 
@@ -897,7 +960,7 @@ def is_file_unique(file_path, db_path):
 
     try:
         md5sum = compute_md5(file_path)
-        duplicates = check_for_duplicates(db_path, md5sum)
+        duplicates = check_for_duplicates(db_path, md5sum, min_size)
     except Exception as e:
         logging.error(f"Cannot determine uniqueness of {file_path}: {e}")
         raise UniquenessUnknown(

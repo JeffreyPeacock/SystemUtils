@@ -54,7 +54,7 @@ def test_check_file_reports_a_recorded_duplicate(run_cli, db_path, dup_tree):
     left, right = dup_tree.duplicated[0]
     _record(db_path, left, right)
 
-    result = run_cli("check-file", str(left), "--db-path", db_path)
+    result = run_cli("--min-size", "0", "check-file", str(left), "--db-path", db_path)
 
     assert result.exit_code == 0
     assert f"Duplicate found for {left}:" in result.stdout
@@ -63,7 +63,7 @@ def test_check_file_reports_a_recorded_duplicate(run_cli, db_path, dup_tree):
 
 def test_scan_dir_report_arm_scans_and_returns(run_cli, db_path, dup_tree):
     """Reaches reporting.scan_dir_report, which until #43 never returned."""
-    result = run_cli("scan-dir-report", str(dup_tree.left),
+    result = run_cli("--min-size", "0", "scan-dir-report", str(dup_tree.left),
                      "--db-path", db_path, "--threads", "2")
 
     assert result.exit_code == 0
@@ -72,7 +72,7 @@ def test_scan_dir_report_arm_scans_and_returns(run_cli, db_path, dup_tree):
 
 
 def test_scan_unique_files_arm_prints_what_it_found(run_cli, db_path, dup_tree):
-    result = run_cli("scan-unique-files", str(dup_tree.left),
+    result = run_cli("--min-size", "0", "scan-unique-files", str(dup_tree.left),
                      "--db-path", db_path, "--threads", "2")
 
     assert result.exit_code == 0
@@ -88,9 +88,9 @@ def test_report_duplicates_with_a_prefix_uses_the_prefix_query(run_cli, db_path,
     """The --prefix arm is a different function from the default one."""
     _record(db_path, *dup_tree.left.iterdir(), *dup_tree.right.iterdir())
 
-    scoped = run_cli("report-duplicates", "--db-path", db_path,
+    scoped = run_cli("--min-size", "0", "report-duplicates", "--db-path", db_path,
                      "--prefix", str(dup_tree.left))
-    whole = run_cli("report-duplicates", "--db-path", db_path,
+    whole = run_cli("--min-size", "0", "report-duplicates", "--db-path", db_path,
                     "--prefix", str(dup_tree.root))
 
     assert scoped.exit_code == 0
@@ -113,7 +113,7 @@ def test_min_duplicates_1_counts_single_files_but_does_not_print_them(run_cli,
     lone = dup_tree.unique[0]
     _record(db_path, left, right, lone)
 
-    result = run_cli("report-duplicates", "--db-path", db_path,
+    result = run_cli("--min-size", "0", "report-duplicates", "--db-path", db_path,
                      "--min-duplicates", "1")
 
     assert result.exit_code == 0
@@ -187,7 +187,7 @@ def test_report_files_for_prefix_arm_lists_the_paths(run_cli, db_path, dup_tree)
 
 
 def test_compare_directories_arm_names_both_sides(run_cli, dup_tree):
-    result = run_cli("compare-directories",
+    result = run_cli("--min-size", "0", "compare-directories", 
                      "--dirA", str(dup_tree.left), "--dirB", str(dup_tree.right))
 
     assert result.exit_code == 0

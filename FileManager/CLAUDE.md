@@ -24,7 +24,7 @@ below worth reading before changing anything.
 graphical user-interface" requirement is **not met here, and will not be**: the
 GUI left this project in #51 and becomes a separate application (#53). This is
 a headless CLI scanner — no Tk, no display, no optional GUI flag. The 95%
-coverage requirement is **met**, at 99.82%; epic #8 and its children #32-#36
+coverage requirement is **met**, at 99.83%; epic #8 and its children #32-#36
 and #45 are closed.
 
 ## Tech Stack
@@ -51,7 +51,7 @@ level up.
 
 ```sh
 # Scan (comma-separated list of directories and/or files)
-python src/main.py --threads 8 --db-path /path/to/db.db scan /dir/one,/dir/two
+python src/main.py --threads 8 --db-path /path/to/db.db --min-size 1 scan /dir/one,/dir/two
 
 # Re-verify every recorded path. Deletes rows -- always --dry-run first.
 python src/main.py --threads 8 --db-path /path/to/db.db audit-db --dry-run
@@ -68,7 +68,7 @@ python src/main.py --db-path /path/to/db.db remove-record /exact/path
 python src/main.py --db-path /path/to/db.db remove-record '/a/b/.*' --regex
 
 # report-duplicates prints a bash REMOVAL SCRIPT (#89): read it, then run it.
-python src/main.py --db-path /path/to/db.db report-duplicates \
+python src/main.py --db-path /path/to/db.db --min-size 1 report-duplicates \
     --keep-path-prefix /mnt/organized > remove.sh
 bash remove.sh > removed.log    # rm -v prints "removed '<path>'" per file
 python src/main.py --db-path /path/to/db.db audit-db --removed-log removed.log
@@ -94,7 +94,7 @@ python -m mypy src/
 scripts/build-pyz.sh     # -> dist/FileManager.pyz (~96K); optional arg overrides
 FM_ALLOW_DIRTY=1 scripts/build-pyz.sh    # build anyway; artifact says "dirty at build time"
 ./dist/FileManager.pyz --version         # the commit it was built from
-sudo ./dist/FileManager.pyz --threads 8 --db-path /var/lib/filemanager/home2.db scan /home2
+sudo ./dist/FileManager.pyz --threads 8 --db-path /var/lib/filemanager/home2.db --min-size 0 scan /home2
 ```
 
 **`sudo python src/main.py` runs the wrong interpreter.** `sudo` resolves
@@ -120,10 +120,10 @@ if any file under `dist/` was created, changed or removed.
 
 ## Testing
 
-**607 tests across 39 modules, all passing, no xfails** (in a fresh clone and in CI; a checkout that has the gitignored `cmpdirs.sh` collects 2 more, from `tests/test_script_conventions.py`). Coverage is on by default
+**641 tests across 40 modules, all passing, no xfails** (in a fresh clone and in CI; a checkout that has the gitignored `cmpdirs.sh` collects 2 more, from `tests/test_script_conventions.py`). Coverage is on by default
 via `pytest.ini` (`--cov=src --cov-branch`), writes `coverage.xml` and
 `test-results.xml`, and enforces `--cov-fail-under=99` against a measured
-**99.82%** combined line+branch coverage.
+**99.83%** combined line+branch coverage.
 
 Per-module figures live in `.coverage-summary.md`, regenerated every run and
 committed — read that rather than duplicating a table here that goes stale. As
@@ -336,6 +336,7 @@ rewritten the same day when #6 and #7 landed.
 - **`report-duplicates` prints a bash script, and the whole of stdout is that script** (#89). Line 1 is `#!/bin/bash`, line 2 `export LC_ALL=C`, and the run header, `# Found N duplicates` and a database-directory error are `#` comments, so `> remove.sh` gives a file bash runs. The keep rule is `src/removal.py`, `choose_keep`, a pure function (#87, #88). A preamble function `unchanged` tests every file for regular, not a symlink, recorded size, and recorded mtime within 1 ms (float vs `stat` truncation): a kept file that fails skips its group (#90), a copy that fails is kept (#100), a gone copy is passed over. The script exits 3 if it skipped anything, and its stdout holds only `rm -v`'s `removed` lines. `tests/test_removal_script.py` runs the script with bash on real files; each guard was removed and seen to fail.
 - **`audit-db --removed-log` decodes bash quoting, not `'<path>'`** (#91). `rm -v` writes `"it's"`, `'nl'$'\n''x'` and, under the script's `LC_ALL=C`, `$'\303\251'` for non-ASCII; `src/removed_log.py` decodes all of them to the exact bytes (`shlex` cannot read `$'...'`). It walks nothing else. An unparsed line, a file still present, or an `lstat` error is a failure (exit 3) and the row stays; a path with no row is `not recorded`, not a failure, so a log can be given twice. `--exclude-prefix` and `--prune-missing-dirs` with it exit 1. `tests/test_removed_log.py` holds the measured lines.
 - **The size and mtime stored with a checksum come from the descriptor that was hashed** (#97). `hash_file` `fstat`s before and after the read; a change raises `FileChangedWhileHashed` (an OSError: scan failure, exit 3) and nothing is stored. Older bundles read them by path after the hash; `scripts/find_damaged_rows.py` finds the rows they damaged.
+- **Six actions require `--min-size`, with no default, and every other action refuses it** (#104, #105, #106): `scan`, `check-file`, `scan-dir-report`, `report-duplicates`, `scan-unique-files`, `compare-directories`. Every empty file has one MD5, so without a floor the removal script deleted every empty file but one. `size_condition` in `db.py` is the one SQL filter; 0 adds no condition. `scan` deletes the row of a file below the floor. `audit-db` rehashes a changed file with no floor, and the next scan removes it. **Put options before the action:** under `/usr/bin/python3` (3.12, the bundle) `scan --min-size 0 /tree` exits 2, because argparse fills the optional `path` before the option. 3.14 accepts it, so a source-checkout test passes. `tests/test_min_size.py`; each guard was removed and seen to fail.
 - **A mismatch exits 4, which is deliberately not 3.** 3 means part of the answer is unknown; 4 means the answer is known and bad, and an operator does something different about each. A mismatch outranks an unreadable file when both happen in one run.
 - **A walk that stops early is a failure, and the workers still exit** (#75). Both producers (`scan_dir`, `scan_dir_report`) put their sentinels in `finally` — before this, an exception in the walk left every worker waiting in `get()` and the scan never returned. The `finally` alone would have hidden the gap, so the stopped walk is also recorded: `scan` lists the directory as `walk stopped early: <reason>` and exits 3; `scan_dir_report` returns False and `main` exits 3. The traceback is logged. `tests/test_producer_failure.py`; each half was removed and seen to fail — the hang through pytest-timeout.
 - **An incomplete scan exits 3, and the counts are on stdout.** `scan` and `audit-db` print `scan complete: N hashed, N skipped unchanged, N failed` followed by each failed path, and return **3** if anything failed (#57). 3 is deliberately not 1 or 2: those mean nothing was recorded, while 3 means part of the tree was recorded and part was not. Before this, an unreadable file produced one ERROR line among the per-file log lines and **exit 0**, so a partial index was indistinguishable from a complete one — and it cannot be detected afterwards, because the database looks the same whether a file was absent or unreadable. A path on the command line that is neither a file nor a directory counts as a failure for the same reason. The summary goes to **stdout** while all logging goes to stderr, so it survives the `2>/dev/null` a scheduled scan uses.
@@ -389,25 +390,8 @@ a list in this file only goes stale. `/priority-review` renders it as a
 priority-ordered table in `FileManager/docs/ticket-priority-review.md` when you
 want it at a glance.
 
-Seven silent-wrong-answer paths are fixed — #1 (prefix-anchored removal), #2
-(audit-db emptying an unmounted volume), #43 (`scan-dir-report` never returning),
-#41 (an unreadable file reported as a duplicate), #57 (a partial index
-reported as a complete one), #74 (devices and FIFOs read, symlinks followed
-and recorded) and #75 (a walk that stopped early hung the scan). The coverage epic **#8** is closed, the GUI tickets
-#3 and #11 closed with #51 when the GUI left, and #58 fixed `--help` exiting 2.
-
-**#50 closed with `verify-db`**, so the database can now be read back: a
-recorded file whose contents changed under it is reported with both checksums
-and exits 4. `scan` and `audit-db` still cannot detect corruption and are not
-meant to — the `(size, mtime)` skip is what makes rescanning a large tree cheap.
-Use `verify-db` for integrity, scoped with `--prefix` since verifying the
-recorded volumes takes hours.
-
-**The zipapp spec #54 is closed.** Requirements 1-5 and 8 landed in #52, 11 as
-#57, 9 as #62, and 7, 10 and 12 in PR #64 — so the bundle is installable and the
-Desktop-Ops installer's gate is cleared. Requirement 6 (dropping the
-`sys.path.append` in `main.py`) was **rejected by the owner**: it stays.
-
-Also open: **#53** (the GUI as its own application, carrying the decision from
-#11 and the path-handling bug from #3) and **#83** (a name that is not valid UTF-8 cannot be recorded; needs the owner's decision on the storage form). #82 closed with such names listed as `$'...'` strings to rename. #68 closed with `verify-db` reading the database a page at a time. #69 closed with exit 5 for a missing database directory. #60 closed with the `AuditCounts`
-TypedDict.
+Closed work is in the board's Completed column, and its reasoning is in
+`docs/Architecture+Design.md`. Two standing points: `scan` and `audit-db` cannot
+detect corruption, by design (the `(size, mtime)` skip), so use `verify-db`,
+scoped with `--prefix`. #54 requirement 6 (dropping the `sys.path.append` in
+`main.py`) was **rejected by the owner**: it stays.

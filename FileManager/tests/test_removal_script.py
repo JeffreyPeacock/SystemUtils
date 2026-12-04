@@ -55,7 +55,7 @@ def _pair(root: Path, name: str, payload: bytes) -> tuple[Path, Path]:
 def _write_script(run_cli, tmp_path: Path, db_path: str, *args: str):
     """Run report-duplicates and write its stdout to a file, as an operator
     would with `> remove.sh`. Returns (the CLI result, the script path)."""
-    result = run_cli("report-duplicates", "--db-path", db_path, *args)
+    result = run_cli("--min-size", "0", "report-duplicates", "--db-path", db_path, *args)
     assert result.exit_code == 0
     script = tmp_path / "remove.sh"
     script.write_text(result.stdout, encoding="utf-8")
@@ -116,7 +116,7 @@ def test_every_line_is_a_comment_a_blank_or_a_known_command(run_cli, tmp_path,
 def test_a_database_directory_problem_is_a_comment(run_cli, tmp_path):
     """Exit 5 (#69) still prints its message, but as a comment."""
     missing = tmp_path / "absent" / "file_manager.db"
-    result = run_cli("report-duplicates", "--db-path", str(missing))
+    result = run_cli("--min-size", "0", "report-duplicates", "--db-path", str(missing))
 
     assert result.exit_code == 5
     assert "# Error: database directory does not exist" in result.stdout
@@ -225,9 +225,9 @@ def test_min_duplicates_and_prefix_still_select_the_groups(run_cli, tmp_path,
     third.write_bytes(b"trio")
     _record(db_path, keep, copy, *trio, third)
 
-    at_three = run_cli("report-duplicates", "--db-path", db_path,
+    at_three = run_cli("--min-size", "0", "report-duplicates", "--db-path", db_path,
                        "--min-duplicates", "3")
-    under_keep = run_cli("report-duplicates", "--db-path", db_path,
+    under_keep = run_cli("--min-size", "0", "report-duplicates", "--db-path", db_path,
                          "--prefix", str(tmp_path / "t" / "keep"))
 
     assert "pair.bin" not in at_three.stdout

@@ -33,6 +33,17 @@ fi
 FM_DB="${FM_DB:-/home/public/Video.db}"
 FM_THREADS="${FM_THREADS:-8}"
 
+# --min-size for the actions that compare checksums (#104, #105). No default,
+# for the same reason main.py has none: each run states its choice. 0 records
+# and compares every file; 1 leaves out empty files, which all share one MD5.
+fm_require_min_size() {
+    if [ -z "${FM_MIN_SIZE:-}" ]; then
+        echo "ERROR: set FM_MIN_SIZE (bytes; 0 includes empty files, 1 leaves them out)" >&2
+        exit 1
+    fi
+    echo "min-size   : ${FM_MIN_SIZE}"
+}
+
 fm_run() {
     echo "FileManager: ${FM_DIR}"
     echo "interpreter: $("${FM_PYTHON[@]}" --version 2>&1)"

@@ -15,10 +15,10 @@ filemanager - index files by MD5 checksum and report duplicates across filesyste
 
 ```
 filemanager [--version] [--help]
-filemanager action [path] [--db-path path] [--threads n] [--prefix prefix]
-    [--exclude-prefix list] [--min-duplicates n] [--keep-path-prefix dir]
-    [--removed-log file] [--dirA path] [--dirB path] [--regex] [--dry-run]
-    [--prune-missing-dirs]
+filemanager action [path] [--db-path path] [--threads n] [--min-size bytes]
+    [--prefix prefix] [--exclude-prefix list] [--min-duplicates n]
+    [--keep-path-prefix dir] [--removed-log file] [--dirA path] [--dirB path]
+    [--regex] [--dry-run] [--prune-missing-dirs]
 ```
 
 ## DESCRIPTION
@@ -83,7 +83,9 @@ which the bundle is installed is the installer's choice; this page calls it
 
 Exactly one action is required, as the first non-option argument. **scan**,
 **check-file**, **scan-dir-report**, **remove-record** and **get-file-info** also
-require *path*.
+require *path*. The six actions that compare checksums, which are **scan**,
+**check-file**, **scan-dir-report**, **report-duplicates**, **scan-unique-files** and
+**compare-directories**, also require **--min-size**; see **OPTIONS** below.
 
 - **scan** *path*\[*,path...*\]
 
@@ -96,6 +98,12 @@ require *path*.
   **Exits 3 if anything failed;** a skipped entry does not count. A listed path that is
   neither a regular file nor a directory counts as a failure, and a symlink named on the
   command line is not followed.
+
+  A file smaller than **--min-size** is not read and not recorded. If it already has a
+  row, the scan deletes that row, because the row keeps a checksum the file no longer
+  has. The first scan of a tree with a floor above 0 therefore removes the rows of that
+  tree below the floor. With a floor above 0, a line follows the counts: `skipped N
+  below min size (M bytes), not read; removed N row(s) below min size`.
 
 - **check-file** *path*
 
@@ -126,10 +134,13 @@ require *path*.
   group and writes `SKIPPED: kept file missing or changed: ...` to standard error. If a
   copy fails, the script keeps that copy, writes `SKIPPED: copy changed since the scan:
   ...`, and still removes the other copies of the group. A copy that is already gone is
-  passed over without a message, so the same script can run twice. **The script exits 3
-  if it skipped a group or a copy.** Its standard output holds only the `removed '...'`
-  lines of **rm -v**. The script sets **LC_ALL=C**, so that output has the same form on
-  every machine.
+  passed over without a message, so the same script can run twice.
+
+  A recorded file smaller than **--min-size** is in no group, and a comment line gives
+  how many were left out. Every empty file has the same checksum, so with **--min-size
+  0** the script removes every empty file but one. **The script exits 3 if it skipped a
+  group or a copy.** Its standard output holds only the `removed '...'` lines of **rm
+  -v**. The script sets **LC_ALL=C**, so that output has the same form on every machine.
 
 - **audit-db**
 
@@ -237,6 +248,18 @@ require *path*.
 
   Width of the hashing pool. **Default: 4**. Threads are the only concurrency model; no
   database connection is ever shared between them.
+
+- **--min-size** *bytes*
+
+  **Required** by the six actions that compare checksums, which are **scan**,
+  **check-file**, **scan-dir-report**, **report-duplicates**, **scan-unique-files** and
+  **compare-directories**, and refused by every other action. There is no default, so
+  each run states its choice. *bytes* is a whole number, 0 or more. A file, or a
+  recorded row, smaller than *bytes* is left out of the comparison, and the action
+  prints how many it left out. Every empty file has the same MD5, so without a floor
+  each of these actions treats every empty file as a copy of every other one. **0**
+  leaves nothing out; **1** leaves out empty files. Above 0, a row of unknown size is
+  left out as well. **scan** also deletes the row of a file it leaves out.
 
 - **--prefix** *prefix*
 

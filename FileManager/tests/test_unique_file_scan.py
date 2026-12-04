@@ -294,7 +294,7 @@ def test_one_unreadable_file_does_not_abandon_the_scan(db_path, dup_tree,
     doomed = str(dup_tree.left / "shared-two.txt")
     real = db.is_file_unique
 
-    def explode_on_one(file_path, path_to_db):
+    def explode_on_one(file_path, path_to_db, *_):
         if file_path == doomed:
             raise OSError("permission denied")
         return real(file_path, path_to_db)

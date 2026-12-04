@@ -165,7 +165,7 @@ def test_scan_lists_a_file_changed_during_the_read_and_exits_3(
             handle.write(b"v2")
     during_read(append)
 
-    result = run_cli("--threads", "1", "--db-path", db_path, "scan", str(tree))
+    result = run_cli("--threads", "1", "--db-path", db_path, "--min-size", "0", "scan", str(tree))
 
     assert result.exit_code == 3, result.stdout
     assert "scan complete: 0 hashed, 0 skipped unchanged, 1 failed" in result.stdout

@@ -16,12 +16,14 @@ from src.db import (
     find_duplicates_with_min_count,
     list_paths_with_prefix,
 )
-from src.file_ops import SCAN_QUEUE_MAXSIZE, process_file
+from src.file_ops import (
+    BELOW_MIN_SIZE, REMOVED_BELOW_MIN_SIZE, SCAN_QUEUE_MAXSIZE, process_file,
+)
 from src.regular_files import NotARegularFile, SkippedEntries, walk_regular_files
 from src.md5sum import compute_md5
 from src.utils import get_files_with_md5
 
-def scan_dir_report(path, db_path, num_threads):
+def scan_dir_report(path, db_path, num_threads, min_size=0):
     """
     Scan a directory, process files concurrently, and report duplicates using a producer-consumer model.
 
@@ -29,6 +31,10 @@ def scan_dir_report(path, db_path, num_threads):
         path (str): The path to the directory.
         db_path (str): The path to the database file.
         num_threads (int): The number of threads to use for concurrent operations.
+        min_size (int): A file smaller than this many bytes is not recorded and
+            not reported, and recorded rows smaller than this are not listed as
+            duplicates (#106). It goes to `process_file`, so the rows such a
+            file had are deleted, as in `scan` (#105).
 
     Returns:
         bool: True if the walk finished, False if it stopped early (#75). The
@@ -42,6 +48,7 @@ def scan_dir_report(path, db_path, num_threads):
     skipped = SkippedEntries()
 
     walk_failures = []
+    below_min_size = []
 
     def producer():
         # Sentinels in `finally`, and the failure recorded: see the producer in
@@ -59,9 +66,12 @@ def scan_dir_report(path, db_path, num_threads):
 
     def process_and_report(file_path):
         try:
-            process_file(file_path, db_path)
+            outcome = process_file(file_path, db_path, min_size)
+            if outcome in (BELOW_MIN_SIZE, REMOVED_BELOW_MIN_SIZE):
+                below_min_size.append(file_path)
+                return
             md5sum = compute_md5(file_path)
-            duplicates = check_for_duplicates(db_path, md5sum)
+            duplicates = check_for_duplicates(db_path, md5sum, min_size)
             if len(duplicates) > 1:
                 logging.info(f"Duplicate found for {file_path}")
                 print(f"Duplicate found for {file_path}:")
@@ -105,6 +115,9 @@ def scan_dir_report(path, db_path, num_threads):
     not_regular = skipped.summary_line()
     if not_regular:
         logging.warning(not_regular)
+    if min_size > 0:
+        print(f"{len(below_min_size)} file(s) smaller than {min_size} bytes "
+              f"(--min-size) were not recorded or reported")
     return not walk_failures
 
 def report_duplicates(db_path, min_duplicates=2):
@@ -181,10 +194,19 @@ def report_prefix_count(db_path, prefix):
     print(f"Number of files that match the prefix '{prefix}': {count}")
 
 
-def compare_directories(dirA, dirB):
-    """Compare two directories and report unique files in each."""
-    files_md5_A = get_files_with_md5(dirA)
-    files_md5_B = get_files_with_md5(dirB)
+def compare_directories(dirA, dirB, min_size=0):
+    """Compare two directories and report unique files in each.
+
+    A file smaller than `min_size` bytes in either tree is not compared (#104).
+    Every empty file has the same checksum, so without it an empty file in
+    dirA is not "unique to dirA" whenever dirB holds any empty file, and a copy
+    decided from that list leaves it behind. The count left out is printed, so
+    the lists do not look complete when they are not.
+    """
+    below_A = []
+    below_B = []
+    files_md5_A = get_files_with_md5(dirA, min_size, below_A)
+    files_md5_B = get_files_with_md5(dirB, min_size, below_B)
 
     unique_to_A = {file for file, md5 in files_md5_A.items() if md5 not in files_md5_B.values()}
     unique_to_B = {file for file, md5 in files_md5_B.items() if md5 not in files_md5_A.values()}
@@ -196,6 +218,10 @@ def compare_directories(dirA, dirB):
     print("\nFiles unique to dirB:")
     for file in unique_to_B:
         print(file)
+
+    if min_size > 0:
+        print(f"\nNot compared, smaller than {min_size} bytes (--min-size): "
+              f"{len(below_A)} in dirA, {len(below_B)} in dirB")
 
 def report_files_for_prefix(db_path, prefix):
     return list_paths_with_prefix(db_path, prefix)
