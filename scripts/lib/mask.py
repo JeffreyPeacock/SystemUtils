@@ -9,7 +9,7 @@ and the secret in group 2, because masking replaces the match with
 group(1) + '***'. A (?!\\*) guard stops an already-masked value from matching
 again, which is what lets the residual check mean something.
 
-Ported from SAMD21-LoRa-ProRF. The machinery is unchanged; the RULES ARE NOT,
+Ported from a microcontroller project. The machinery is unchanged; the RULES ARE NOT,
 because what is sensitive here is different -- see below.
 """
 

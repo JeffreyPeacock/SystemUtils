@@ -41,7 +41,7 @@ This repo is user-owned, so GitHub's custom **Issue Types** do not exist here â€
 | Documentation | `type:docs` |
 
 Do **not** attempt the `updateIssue(issueTypeId:)` GraphQL mutation â€” it fails on
-this repo. That step exists in the WTIS version of this command and does not
+this repo. That step exists in the organisation-owned version of this command and does not
 carry over.
 
 ## Priority

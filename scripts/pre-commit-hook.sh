@@ -36,8 +36,8 @@
 # change, the hook can pass while the commit itself is broken. Testing the
 # index properly means stashing the unstaged remainder and restoring it
 # afterwards, and a stash/restore that goes wrong inside a hook can lose work --
-# a worse failure than the one it prevents. CaptureServer's hook has the same
-# limitation. If this ever bites, fix it with `git worktree add` on a temporary
+# a worse failure than the one it prevents. The reference project's hook has the
+# same limitation. If this ever bites, fix it with `git worktree add` on a temporary
 # checkout of the index, not with `git stash`.
 
 set -euo pipefail

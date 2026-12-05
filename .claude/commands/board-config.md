@@ -10,7 +10,7 @@ any of these changes, change it **here** and update the commands that inline it.
 | Project | **SystemUtils**, number `14` — https://github.com/users/JeffreyPeacock/projects/14 |
 | Project ID | `PVT_kwHOAdChXs4BiTFK` |
 
-The board mirrors the structure of the SAMD21-LoRa-ProRF board (project 11),
+The board mirrors the structure of another of the owner's boards (project 11),
 which is the house pattern: a `Status` / `Priority` / `Area` field trio, a table
 view listing everything, and one board view per component.
 
@@ -49,8 +49,8 @@ view listing everything, and one board view per component.
 
 ## Priority is a board field, not a label
 
-**There are no `priority:pN` labels in this repo** — the earlier WTIS-derived
-setup used them and they were removed. Priority lives in the board's `Priority`
+**There are no `priority:pN` labels in this repo** — the earlier setup, copied
+from an organisation-owned project, used them and they were removed. Priority lives in the board's `Priority`
 field, matching project 11. Two consequences:
 
 - Setting a priority is a `updateProjectV2ItemFieldValue` mutation against the Priority field ID, not `gh issue edit --add-label`.
@@ -72,7 +72,7 @@ mutation {
 
 ## The owner is a user, not an organisation
 
-This is the one difference that breaks a copied WTIS query. Project lookups go
+This is the one difference that breaks a query copied from an organisation-owned project. Project lookups go
 through `user(login: "JeffreyPeacock")`, **not** `organization(login: ...)`.
 Issue-scoped lookups (`repository(...).issue(N).projectItems`) are identical
 either way and are the preferred form — they need no owner type at all.

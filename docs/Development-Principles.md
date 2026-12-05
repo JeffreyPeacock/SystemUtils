@@ -4,7 +4,7 @@ A growing collection of principles that guide how we **build and sequence** work
 the durable lessons worth carrying forward, not one-off decisions. Add to it whenever a principle
 crystallises; keep each entry short, concrete, and paired with *why* and an example.
 
-Entries 1–3 are adopted from the WhiteFeather/WTIS principles, which this repository's conventions
+Entries 1–3 are adopted from the principles of another, larger project, which this repository's conventions
 were adapted from. Entries 3a and 4 were written here — 3a after two plausible-looking guards were
 each measured failing to stop anything.
 

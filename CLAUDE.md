@@ -106,7 +106,7 @@ which break queries copied from an org-owned repo:
 
 ## GitHub project management
 
-The board follows the house pattern set by the SAMD21-LoRa-ProRF board
+The board follows the house pattern set by another of the owner's boards
 (project 11): a `Status` / `Priority` / `Area` field trio, a table view listing
 everything, and one board view per component.
 
@@ -218,7 +218,7 @@ nothing else.
 
 Filed as item 2 of #71 by the Claude-operations lane and **confirmed directly by the owner on
 2026-11-18**; the concrete changes landed in PR #72. The estate-wide wording of the same rule
-belongs to Claude-Ops (WFAI-Ops Epic #361) — this states it for this repository.
+belongs to the owner's private tooling lane — this states it for this repository.
 
 ## Scripts
 

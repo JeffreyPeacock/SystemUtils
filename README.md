@@ -123,7 +123,7 @@ Neither is lowered to make a red build green.
 Work is tracked on the **SystemUtils** board:
 https://github.com/users/JeffreyPeacock/projects/14
 
-It follows the same shape as the SAMD21-LoRa-ProRF board — a `Status` /
+It follows the same shape as another of the owner's boards (project 11) — a `Status` /
 `Priority` / `Area` field trio, a `ListView` table showing everything, and one
 board view per component.
 

@@ -6,7 +6,7 @@
 # That is machine-readable, enormous, and full of nested tool payloads. This
 # renders it as plain text and masks what a session log picks up by accident.
 #
-# Ported from SAMD21-LoRa-ProRF. Two things differ, both because this is a
+# Ported from a microcontroller project. Two things differ, both because this is a
 # different kind of project:
 #
 #   1. THE MASKING RULES. That project's sensitive material was location --
