@@ -26,11 +26,11 @@ MD5 = "ff55ae79ad8d6f6ae95702323052a13f"
 # before '.' (0x2e), so the "(1)" copy comes before the original name: the
 # reason #87 needs its copy-name rule.
 SORTED = [
-    "/v/00-DOWNLOADS/name (1).mp4",
-    "/v/00-DOWNLOADS/name (2).mp4",
-    "/v/00-DOWNLOADS/name.mp4",
-    "/v/BEST/name.mp4",
-    "/v/OTHER/name.mp4",
+    "/v/Incoming/name (1).mp4",
+    "/v/Incoming/name (2).mp4",
+    "/v/Incoming/name.mp4",
+    "/v/Library/name.mp4",
+    "/v/Misc/name.mp4",
 ]
 
 

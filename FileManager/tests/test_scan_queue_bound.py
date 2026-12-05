@@ -5,7 +5,7 @@ hand paths to `--threads` workers through a `Queue`. The walk only reads
 metadata and the workers hash contents, so on a baseline scan the producer runs
 far ahead. With an unbounded queue it ran to the end of the walk, and the queue
 held every path in the tree at once: about 0.63 GiB for the 5.58M files on
-`/home2`.
+`/data`.
 
 The tests hold the workers on a gate so that the producer is guaranteed to get
 ahead, then read the largest `qsize()` seen after any `put()`. Without the bound

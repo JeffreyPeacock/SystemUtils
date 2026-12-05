@@ -3,7 +3,7 @@
 #
 # These scripts used to begin:
 #
-#     cd /home/jeffp/Workspace/FileManager
+#     cd /home/<user>/Workspace/FileManager
 #     source .venv/bin/activate
 #
 # That path is a symlink to an OLDER COPY of this project, so the wrappers ran
@@ -32,6 +32,25 @@ fi
 # Where the database lives. Override per invocation: FM_DB=/tmp/x.db ./fm-...
 FM_DB="${FM_DB:-/home/public/Video.db}"
 FM_THREADS="${FM_THREADS:-8}"
+
+# Settings that belong to one machine, such as FM_VIDEO_DIRS, go in fm-local.sh
+# beside this file. It is gitignored: the directory names of a real machine do
+# not belong in a public repository. It is sourced, so it has no shebang and no
+# executable bit. Write each setting as VAR="${VAR:-value}", so a value in the
+# environment still wins.
+if [ -f "$FM_DIR/fm-local.sh" ]; then
+    source "$FM_DIR/fm-local.sh"
+fi
+
+# The trees fm-scan-Video.sh scans. No default in this repository, for the
+# reason above.
+fm_require_video_dirs() {
+    if [ -z "${FM_VIDEO_DIRS:-}" ]; then
+        echo "ERROR: set FM_VIDEO_DIRS (comma-separated directories), in the environment or in fm-local.sh" >&2
+        exit 1
+    fi
+    echo "video dirs : ${FM_VIDEO_DIRS}"
+}
 
 # --min-size for the actions that compare checksums (#104, #105). No default,
 # for the same reason main.py has none: each run states its choice. 0 records

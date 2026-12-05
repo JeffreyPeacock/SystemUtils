@@ -258,7 +258,7 @@ def iter_recorded_checksums(db_path, prefix=None, page_size=VERIFY_PAGE_SIZE):
     A generator, but not a lazy handle: each page is a complete
     `recorded_checksums_page` call, so the connection is closed before any row
     is yielded, and no connection is open between pages (#68). Before #68 the
-    whole result set was read into one list -- about 1.31 GiB for /home2 --
+    whole result set was read into one list -- about 1.31 GiB for /data --
     before the first file was hashed.
 
     A row with a NULL path cannot be paged by path, so those rows are read first

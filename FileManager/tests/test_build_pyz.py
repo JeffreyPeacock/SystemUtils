@@ -97,7 +97,7 @@ def test_the_bundle_contains_the_source_and_an_entry_point(built):
 def test_the_shebang_is_exactly_what_the_consumer_asserts_on(built):
     """Fixed by agreement, not by taste (#54).
 
-    The Desktop-Ops installer runs `head -1` on the artifact and compares. Each
+    The deployment installer runs `head -1` on the artifact and compares. Each
     part of this string is load-bearing:
 
       `-I` is isolated mode -- it ignores PYTHONPATH, the user site directory
@@ -155,7 +155,7 @@ def test_the_artifact_lands_where_the_installer_looks(tmp_path):
     repository, so its default path is the copy's `dist/` (#78). This test used
     to run the real `scripts/build-pyz.sh` with no argument, so every full run
     of the suite replaced `FileManager/dist/FileManager.pyz` -- the file the
-    Desktop-Ops installer reads -- with a dirty build of whatever branch was
+    deployment installer reads -- with a dirty build of whatever branch was
     checked out. That replaced a release bundle waiting to be installed. The
     copy is committed, so it is clean and this build needs no FM_ALLOW_DIRTY.
     """
@@ -184,7 +184,7 @@ def test_the_artifact_lands_where_the_installer_looks(tmp_path):
 
     expected = copy / "dist" / "FileManager.pyz"
     assert expected.is_file(), (
-        f"default build did not produce {expected}; the Desktop-Ops installer "
+        f"default build did not produce {expected}; the deployment installer "
         f"reads that path (#54)"
     )
     assert expected.read_bytes().split(b"\n", 1)[0].decode() == "#!/usr/bin/python3 -I"

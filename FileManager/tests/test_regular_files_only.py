@@ -1,6 +1,6 @@
 """#74 -- only regular files are read or recorded, and a symlink is never followed.
 
-A baseline scan of `/home2` hung for 36 hours. One worker was reading a copy of
+A baseline scan of `/data` hung for 36 hours. One worker was reading a copy of
 `/dev/random` in a backed-up postfix chroot; it never reaches end of file. A
 second worker was asleep in `open()`, the way a FIFO blocks until a writer
 appears. `os.walk` lists both under `files`, and every action that walks a tree

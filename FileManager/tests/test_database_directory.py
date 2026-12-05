@@ -59,7 +59,7 @@ def locked(tmp_path):
 def test_a_missing_directory_exits_5_and_names_it(run_cli, tmp_path):
     missing = tmp_path / "var" / "lib" / "filemanager"
     result = run_cli("report-duplicate-sizes",
-                     "--db-path", str(missing / "home2.db"))
+                     "--db-path", str(missing / "data.db"))
 
     assert result.exit_code == EXIT_ENVIRONMENT
     assert f"database directory does not exist: {missing}" in result.stdout

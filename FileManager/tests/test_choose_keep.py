@@ -11,19 +11,19 @@ import pytest
 
 from src.removal import choose_keep, default_choice, is_under, original_name
 
-V = "/mnt/attached/RAID5/01/Video"
-DL = f"{V}/00-DOWNLOADS"
+V = "/mnt/vol1/Video"
+DL = f"{V}/Incoming"
 
 # The owner's no-prefix example, in query order: ' ' (0x20) sorts before '.',
 # so both copies come before the original.
 DOWNLOADS = [f"{DL}/name (1).mp4", f"{DL}/name (2).mp4", f"{DL}/name.mp4"]
 
 # The owner's first prefix example.
-ORGANIZED = [f"{DL}/name (2).mp4", f"{V}/BEST/name.mp4", f"{V}/OTHER/name.mp4"]
+ORGANIZED = [f"{DL}/name (2).mp4", f"{V}/Library/name.mp4", f"{V}/Misc/name.mp4"]
 
 # The owner's second prefix example: two volumes, different names.
 BACKUPS = [
-    "/mnt/attached/BACKUP/01/Video/sub/other-name.mp4",
+    "/mnt/backup1/Video/sub/other-name.mp4",
     f"{V}/name.mp4",
 ]
 
@@ -114,28 +114,28 @@ def test_an_empty_group_is_refused():
 
 
 def test_owner_example_keeps_the_organized_copy():
-    keep, remove = choose_keep(ORGANIZED, f"{V}/BEST/")
-    assert keep == f"{V}/BEST/name.mp4"
-    assert remove == [f"{DL}/name (2).mp4", f"{V}/OTHER/name.mp4"]
+    keep, remove = choose_keep(ORGANIZED, f"{V}/Library/")
+    assert keep == f"{V}/Library/name.mp4"
+    assert remove == [f"{DL}/name (2).mp4", f"{V}/Misc/name.mp4"]
 
 
 def test_owner_example_keeps_the_copy_on_the_primary_volume():
-    keep, remove = choose_keep(BACKUPS, "/mnt/attached/RAID5/01")
+    keep, remove = choose_keep(BACKUPS, "/mnt/vol1")
     assert keep == f"{V}/name.mp4"
-    assert remove == ["/mnt/attached/BACKUP/01/Video/sub/other-name.mp4"]
+    assert remove == ["/mnt/backup1/Video/sub/other-name.mp4"]
 
 
 def test_two_under_the_prefix_the_default_rule_chooses_and_the_other_goes():
-    group = [f"{V}/BEST/a/name (1).mp4", f"{V}/BEST/b/name.mp4", f"{V}/OTHER/name.mp4"]
-    keep, remove = choose_keep(group, f"{V}/BEST")
-    assert keep == f"{V}/BEST/b/name.mp4"
-    assert remove == [f"{V}/BEST/a/name (1).mp4", f"{V}/OTHER/name.mp4"]
+    group = [f"{V}/Library/a/name (1).mp4", f"{V}/Library/b/name.mp4", f"{V}/Misc/name.mp4"]
+    keep, remove = choose_keep(group, f"{V}/Library")
+    assert keep == f"{V}/Library/b/name.mp4"
+    assert remove == [f"{V}/Library/a/name (1).mp4", f"{V}/Misc/name.mp4"]
 
 
 def test_the_copy_rule_looks_only_inside_the_prefix():
     """The original name outside the prefix is not chosen over a copy inside it."""
-    group = [f"{V}/BEST/name (1).mp4", f"{V}/OTHER/name.mp4"]
-    assert choose_keep(group, f"{V}/BEST")[0] == f"{V}/BEST/name (1).mp4"
+    group = [f"{V}/Library/name (1).mp4", f"{V}/Misc/name.mp4"]
+    assert choose_keep(group, f"{V}/Library")[0] == f"{V}/Library/name (1).mp4"
 
 
 def test_none_under_the_prefix_gives_the_default_rule():

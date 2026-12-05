@@ -2,7 +2,7 @@
 
 Before #68, `verify_db` read every recorded (path, md5sum) into one list, then
 submitted one future per row before it collected any. Both grew with the
-database: about 1.31 GiB for /home2 before the first file was hashed.
+database: about 1.31 GiB for /data before the first file was hashed.
 
 Now the rows come from `iter_recorded_checksums`, one keyset page per query,
 and the pool holds at most `VERIFY_IN_FLIGHT_PER_WORKER` files per worker.
