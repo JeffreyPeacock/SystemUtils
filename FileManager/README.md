@@ -86,7 +86,7 @@ python src/main.py help    # every action and option
 | `scan` | Walk a comma-separated list of directories/files, hash what changed, store it |
 | `check-file` | Hash one file and report whether the database already holds a match |
 | `scan-dir-report` | Scan a directory and report duplicates as it goes |
-| `report-duplicates` | Print a bash script that keeps one file of each duplicate group and removes the others with `/usr/bin/rm -fv`; `--keep-path-prefix` chooses the copy to keep |
+| `report-duplicates` | Print a bash script that keeps one file of each duplicate group and removes the others with `/usr/bin/rm -fv`; `--keep-path-prefix` chooses the copy to keep, from a comma-separated list of directories in priority order |
 | `report-duplicate-sizes` | Estimate the space reclaimable by deleting redundant copies |
 | `report-prefix-count` | Count recorded files under a path prefix |
 | `report-files-for-prefix` | List recorded files under a path prefix |

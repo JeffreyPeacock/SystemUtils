@@ -30,7 +30,7 @@ filemanager \- index files by MD5 checksum and report duplicates across filesyst
 .OP \-\-prefix prefix
 .OP \-\-exclude\-prefix list
 .OP \-\-min\-duplicates n
-.OP \-\-keep\-path\-prefix dir
+.OP \-\-keep\-path\-prefix list
 .OP \-\-removed\-log file
 .OP \-\-dirA path
 .OP \-\-dirB path
@@ -496,11 +496,18 @@ or
 .BR \-\-prune\-missing\-dirs ,
 which belong to the full audit.
 .TP
-.BI \-\-keep\-path\-prefix " dir"
+.BI \-\-keep\-path\-prefix " list"
 .B report\-duplicates
-only: in each group, keep a file under
-.I dir
+only: in each group, keep a file under a directory in
+.I list
 and remove the others.
+.I list
+is one directory, or several separated by commas, in priority order.
+Give the option once: a second
+.B \-\-keep\-path\-prefix
+exits 1, and so does an empty directory name or one that starts or ends with
+a space.
+A directory whose name contains a comma cannot be given.
 The match is on whole path components, so
 .B /mnt/a/01
 does not match
@@ -885,6 +892,15 @@ the script keeps a file under the prefix.
 If two or more are under it, the rule above chooses one of them, and the others
 are removed with the rest of the group.
 If none is under it, the rule above applies to the whole group.
+.PP
+With a list of prefixes, the first prefix in the list that holds a file of the
+group decides, and the later prefixes are not used for that group.
+For example,
+.B \-\-keep\-path\-prefix /mnt/organized,/mnt/backup
+keeps the copy under
+.B /mnt/organized
+when there is one, and otherwise a copy under
+.BR /mnt/backup .
 .SS Choosing between scan and verify\-db
 They answer different questions and neither substitutes for the other.
 .B scan

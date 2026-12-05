@@ -53,7 +53,7 @@ def usage():
         main.py <action> <path> [--db-path <db_path>] [--threads <num_threads>]
         [--min-size <bytes>] [--prefix <prefix>] [--dirA <dirA>] [--dirB <dirB>] [--min-duplicates <min_duplicates>]
         [--exclude-prefix <exclude_prefix>] [--regex] [--dry-run]
-        [--prune-missing-dirs] [--keep-path-prefix <prefix>]
+        [--prune-missing-dirs] [--keep-path-prefix <prefix,...>]
         [--removed-log <file>]
 
     Actions:
@@ -160,6 +160,9 @@ def usage():
         --keep-path-prefix  report-duplicates only: in each group, keep a file
                             under this directory and remove the others. Whole
                             path components: /mnt/a/01 does not match /mnt/a/010.
+                            A comma-separated list is in priority order: the
+                            first prefix that holds a file of the group decides.
+                            Give the option once; a second one exits 1.
                             Without it, the script keeps the first path, or the
                             original name when the first path is a "(N)" copy,
                             and a warning is printed.
@@ -298,6 +301,34 @@ def _parse_min_size(action, value):
     return int(value), None
 
 
+def _parse_keep_prefixes(values):
+    """The --keep-path-prefix list in priority order, or an error message (#110).
+
+    Args:
+        values: what argparse collected, one string per --keep-path-prefix
+            given, or None.
+
+    Returns:
+        tuple: (prefixes, None) or (None, message). prefixes is an empty list
+            when the option was not given.
+    """
+    if values is None:
+        return [], None
+    if len(values) > 1:
+        return None, (f"--keep-path-prefix is given {len(values)} times. Give "
+                      f"it once, with the prefixes separated by commas, in "
+                      f"priority order")
+    prefixes = values[0].split(',')
+    for prefix in prefixes:
+        if not prefix:
+            return None, (f"--keep-path-prefix has an empty prefix: "
+                          f"{values[0]!r}")
+        if prefix != prefix.strip():
+            return None, (f"--keep-path-prefix has a prefix that starts or ends "
+                          f"with a space: {prefix!r}")
+    return prefixes, None
+
+
 def _database_directory_problem(db_path):
     """Why the database cannot be opened where `db_path` puts it, or None.
 
@@ -387,7 +418,7 @@ def _print_run_header(action, paths, db_path, threads, comment=False,
     print(lead.rstrip())
 
 
-def _print_removal_script(db_path, min_duplicates, prefix, keep_prefix,
+def _print_removal_script(db_path, min_duplicates, prefix, keep_prefixes,
                           min_size):
     """The body of the removal script that `report-duplicates` prints (#89).
 
@@ -403,9 +434,15 @@ def _print_removal_script(db_path, min_duplicates, prefix, keep_prefix,
     print(f"# min-size : {min_size} bytes; "
           f"{count_below_min_size(db_path, min_size, prefix)} recorded "
           f"file(s) smaller than that are in no group")
-    print("# keep-path-prefix : "
-          + (comment_path(keep_prefix) if keep_prefix else "(none given)"))
-    if not keep_prefix:
+    # One line per prefix, in priority order (#110). One prefix gives the
+    # same line as before #110.
+    for keep_prefix in keep_prefixes or [None]:
+        print("# keep-path-prefix : "
+              + (comment_path(keep_prefix) if keep_prefix else "(none given)"))
+    if keep_prefixes and len(keep_prefixes) > 1:
+        print("# keep-path-prefix order: in each group, the first prefix that "
+              "holds a file of the group chooses the file to keep")
+    if not keep_prefixes:
         print(f"# {NO_PREFIX_WARNING}")
         print(NO_PREFIX_WARNING, file=sys.stderr)
     print()
@@ -414,7 +451,7 @@ def _print_removal_script(db_path, min_duplicates, prefix, keep_prefix,
         # --min-duplicates 1 hands single files to this loop. A group of one
         # has nothing to remove.
         if len(rows) > 1:
-            for line in group_lines(md5sum, rows, keep_prefix, tally):
+            for line in group_lines(md5sum, rows, keep_prefixes, tally):
                 print(line)
     for line in script_closing(tally):
         print(line)
@@ -580,9 +617,12 @@ def main():
         '--removed-log',
         help="audit-db only: the output of a removal script, or - for stdin"
     )
+    # append, not store: with store a second --keep-path-prefix replaced the
+    # first without a word (#110). _parse_keep_prefixes refuses the repeat.
     parser.add_argument(
-        '--keep-path-prefix',
-        help='report-duplicates only: keep the copy under this directory'
+        '--keep-path-prefix', action='append',
+        help='report-duplicates only: keep the copy under these directories, '
+             'comma-separated, in priority order'
     )
     parser.add_argument(
         '--regex', action='store_true',
@@ -650,6 +690,12 @@ def main():
         usage()
         return 1
 
+    keep_prefixes, problem = _parse_keep_prefixes(args.keep_path_prefix)
+    if problem:
+        print(f"Error: {problem}")
+        usage()
+        return 1
+
     db_path = args.db_path if args.db_path else 'file_manager.db'
     if os.path.isdir(db_path):
         db_path = os.path.join(db_path, 'file_manager.db')
@@ -697,7 +743,7 @@ def main():
             return EXIT_INCOMPLETE
     elif args.action == 'report-duplicates':
         _print_removal_script(db_path, args.min_duplicates, args.prefix,
-                              args.keep_path_prefix, min_size)
+                              keep_prefixes, min_size)
 
     elif args.action == 'audit-db' and args.removed_log:
         return _audit_removed_log(db_path, args)

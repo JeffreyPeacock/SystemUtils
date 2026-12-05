@@ -1265,6 +1265,13 @@ of the rule is a test on a list of strings.
   owner's decisions (2026-12-01).
 - The prefix matches whole path components: `/mnt/a/01` does not match
   `/mnt/a/010`.
+- `--keep-path-prefix` takes a comma-separated list in priority order (#110).
+  For each group, the first prefix that holds a file of the group decides.
+  The option was an argparse `store` option until #110, so a second
+  `--keep-path-prefix` replaced the first without an error. It is now an
+  `append` option, and a second one exits 1 before the run header. The
+  owner chose both on 2026-12-04. The priority order, and exit 1 for an empty
+  prefix or one with a space at either end, were decided in the ticket.
 
 The owner moved #87 and #88 to Ready without settling the details of the copy
 name. The implementation took the proposals in the tickets: one or more digits,
