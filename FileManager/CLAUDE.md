@@ -383,6 +383,10 @@ shebang must match the executable bit across every script in the repo.
 
 ## Backlog
 
+**Tickets, PRs and commits are public.** Never write a real path or name from a scanned tree, a host
+or user name, or a private project name; use placeholders (`/<mount-point>/<dir>`). The API cannot
+delete edit history.
+
 All known work is filed on the board — filter `component:file-manager`:
 https://github.com/users/JeffreyPeacock/projects/14
 
