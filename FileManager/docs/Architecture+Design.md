@@ -6,6 +6,31 @@ existed are reconstructed from the code and are marked as such.
 
 ---
 
+## The repository holds no real path of the machine it scans (#115)
+
+**Problem.** The repository is public, but the trees FileManager scans are
+private, and so are the names of their directories and files. Examples, tests
+and this record held real mount points, directory names, a user name and a
+host name. `fm-scan-Video.sh` had the real list of scan directories as its
+default, so the list was published with the code.
+
+**Decision.** Examples and tests use generic paths: `/data`, `data.db`,
+`/mnt/vol1/Video/Library`, `/mnt/backup`. A common path such as
+`/home/public/Video.db` can stay. Each test fixture was renamed so that its
+byte order did not change. `FM_VIDEO_DIRS` has no default. `fm-common.sh`
+sources the gitignored `fm-local.sh` beside the wrappers, which holds the
+settings of one machine, and `fm-scan-Video.sh` exits 1 when the list is set in
+neither place. A value in the environment still wins. Other projects are not
+named: this record describes the model that was borrowed in generic terms.
+
+**Ruled out.** A default list with generic paths. Those directories exist on
+no real machine, so every run would fail with exit 3 for a missing path instead
+of saying which setting is missing.
+
+**Related issues:** #115
+
+---
+
 ## Test fixtures port the shape of a reference project's conftest, not its contents
 
 **Problem.** `file_ops.py` and `reporting.py` sat at 14% and 16% coverage. The

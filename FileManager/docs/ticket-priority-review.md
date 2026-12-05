@@ -3,7 +3,7 @@
 The SystemUtils project board (#14) on GitHub holds the authoritative detail; this doc is the
 at-a-glance ordering view the board doesn't give cleanly.
 
-**Snapshot:** 2026-12-04 21:32 MST · 10 open · all in Backlog
+**Snapshot:** 2026-12-04 21:55 MST · 10 open · all in Backlog
 
 |  Pri   | #  |  Status |   Area   | Title | Note |
 |:------:|:--:|:-------:|:--------:|-------|------|
