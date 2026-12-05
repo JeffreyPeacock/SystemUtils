@@ -1,7 +1,7 @@
 # Shared output helpers. Sourced, never executed -- so no shebang and no
 # executable bit (see docs/Development-Principles.md section 3).
 #
-# A slimmed port of SAMD21-LoRa-ProRF's scripts/lib/common.sh. That version
+# A slimmed port of a microcontroller project's scripts/lib/common.sh. That version
 # also carries serial-port discovery, board selection and flock helpers for a
 # microcontroller; none of it applies here, and copying it would have meant
 # maintaining 200 lines nothing calls.

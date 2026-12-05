@@ -5,8 +5,8 @@ Generate (or refresh) a **priority-ordered quick-review table** of the open tick
 board holds the authoritative detail; this doc is the at-a-glance *ordering by priority* the board
 doesn't give cleanly.
 
-> **Adapted for SystemUtils** from the WTIS version, with two changes. Priority here is a **board
-> field**, not a `priority:pN` label — WTIS's label-based query does not work and there are no such
+> **Adapted for SystemUtils** from the version in an organisation-owned project, with two changes. Priority here is a **board
+> field**, not a `priority:pN` label — that version's label-based query does not work and there are no such
 > labels in this repo. And the owner is a **user**, so any project query needing an owner uses
 > `user(login:)`, not `organization(login:)`; prefer the issue-scoped
 > `repository(...).issue(N).projectItems` form, which needs neither. What carries over unchanged is
