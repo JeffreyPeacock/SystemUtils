@@ -81,22 +81,33 @@ def is_under(path: str, prefix: str) -> bool:
 
 
 def choose_keep(paths: Sequence[str],
-                keep_prefix: str | None = None) -> tuple[str, list[str]]:
+                keep_prefixes: str | Sequence[str] | None = None,
+                ) -> tuple[str, list[str]]:
     """(the path to keep, the paths to remove) for one duplicate group.
 
-    With `keep_prefix` (#88), the file to keep is one under that prefix. When
+    With a keep prefix (#88), the file to keep is one under that prefix. When
     two or more are under it, `default_choice` picks one of them, and the others
     are removed with the rest of the group. When none is under it,
     `default_choice` applies to the whole group. Both decisions are the
     owner's, 2026-12-01.
 
+    `keep_prefixes` is one prefix or a list of them in priority order (#110):
+    the first prefix that holds a file of the group decides, and the later ones
+    are not looked at. With one prefix the result is the same as before #110.
+    A bare string is one prefix, not a sequence of one-character prefixes.
+
     The paths to remove keep the order of `paths`.
     """
+    if isinstance(keep_prefixes, str):
+        keep_prefixes = [keep_prefixes]
     pool: Sequence[str] = paths
-    if keep_prefix:
-        under = [path for path in paths if is_under(path, keep_prefix)]
+    for prefix in keep_prefixes or ():
+        if not prefix:
+            continue
+        under = [path for path in paths if is_under(path, prefix)]
         if under:
             pool = under
+            break
     keep = default_choice(pool)
     return keep, [path for path in paths if path != keep]
 
@@ -162,7 +173,8 @@ def _unchanged(path: str, size: int, mtime_ms: int) -> str:
 
 
 def group_lines(md5sum: str, rows: Sequence[tuple[str, int, int]],
-                keep_prefix: str | None, tally: ScriptTally) -> list[str]:
+                keep_prefixes: str | Sequence[str] | None,
+                tally: ScriptTally) -> list[str]:
     """The script lines for one duplicate group.
 
     `rows` are (path, recorded size, recorded mtime in ms), sorted by path
@@ -184,7 +196,8 @@ def group_lines(md5sum: str, rows: Sequence[tuple[str, int, int]],
     file would read the whole volume.
     """
     recorded = {path: (size, mtime) for path, size, mtime in rows}
-    keep, remove = choose_keep([path for path, _, _ in rows], keep_prefix)
+    keep, remove = choose_keep([path for path, _, _ in rows],
+                               keep_prefixes)
     tally.groups += 1
     tally.to_remove += len(remove)
     tally.bytes_freed += sum(recorded[path][0] for path in remove)

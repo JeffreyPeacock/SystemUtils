@@ -17,7 +17,7 @@ filemanager - index files by MD5 checksum and report duplicates across filesyste
 filemanager [--version] [--help]
 filemanager action [path] [--db-path path] [--threads n] [--min-size bytes]
     [--prefix prefix] [--exclude-prefix list] [--min-duplicates n]
-    [--keep-path-prefix dir] [--removed-log file] [--dirA path] [--dirB path]
+    [--keep-path-prefix list] [--removed-log file] [--dirA path] [--dirB path]
     [--regex] [--dry-run] [--prune-missing-dirs]
 ```
 
@@ -286,12 +286,16 @@ require *path*. The six actions that compare checksums, which are **scan**,
   **audit-db** above. It cannot be combined with **--exclude-prefix** or
   **--prune-missing-dirs**, which belong to the full audit.
 
-- **--keep-path-prefix** *dir*
+- **--keep-path-prefix** *list*
 
-  **report-duplicates** only: in each group, keep a file under *dir* and remove the
-  others. The match is on whole path components, so **/mnt/a/01** does not match
-  **/mnt/a/010**, and a trailing **/** makes no difference. Without it, a warning goes
-  to standard error and into the script, and the default rule chooses.
+  **report-duplicates** only: in each group, keep a file under a directory in *list* and
+  remove the others. *list* is one directory, or several separated by commas, in
+  priority order. Give the option once: a second **--keep-path-prefix** exits 1, and so
+  does an empty directory name or one that starts or ends with a space. A directory
+  whose name contains a comma cannot be given. The match is on whole path components, so
+  **/mnt/a/01** does not match **/mnt/a/010**, and a trailing **/** makes no difference.
+  Without it, a warning goes to standard error and into the script, and the default rule
+  chooses.
 
 - **--dirA** *path*\
   **--dirB** *path*
@@ -586,6 +590,11 @@ more digits, the suffix can be empty, and the match is case-sensitive.
 With **--keep-path-prefix**, the script keeps a file under the prefix. If two or more
 are under it, the rule above chooses one of them, and the others are removed with the
 rest of the group. If none is under it, the rule above applies to the whole group.
+
+With a list of prefixes, the first prefix in the list that holds a file of the group
+decides, and the later prefixes are not used for that group. For example,
+**--keep-path-prefix /mnt/organized,/mnt/backup** keeps the copy under
+**/mnt/organized** when there is one, and otherwise a copy under **/mnt/backup**.
 
 ### Choosing between scan and verify-db
 
