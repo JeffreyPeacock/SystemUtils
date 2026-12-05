@@ -388,10 +388,10 @@ file as failed and lists the name in its own block, before the other failures:
 
 ```
 names not valid UTF-8 (2), so 4 file(s) were not recorded; rename these to record them:
-  $'/home2/dir\x82'  (3 files)
-  $'/home2/caf\x82.txt'
+  $'/data/dir\x82'  (3 files)
+  $'/data/caf\x82.txt'
 other failures (1):
-  /home2/locked: [Errno 13] Permission denied
+  /data/locked: [Errno 13] Permission denied
 ```
 
 Each name is a bash **$'...'** string that holds the exact bytes, so it can be pasted
@@ -408,8 +408,8 @@ FileManager run
 started : 2026-11-17 17:53:54 MST
 version : 1c720f402037ce3f4f6941b2bb7d893fcf10bb93 (source checkout, clean)
 action  : scan
-paths   : /home2
-db      : /var/lib/filemanager/home2.db
+paths   : /data
+db      : /var/lib/filemanager/data.db
 threads : 2
 ```
 
@@ -423,7 +423,7 @@ before doing any work:
 
 ```
 verify-db settings:
-  db_path = /var/lib/filemanager/home2.db  (set)
+  db_path = /var/lib/filemanager/data.db  (set)
   threads = 4  (default)
   prefix  = (every recorded path)  (default)
 ```
@@ -471,7 +471,9 @@ tooling around it and are listed because they are easily mistaken for program op
 - **FM_DB**, **FM_THREADS**, **FM_VIDEO_DIRS**
 
   Read by the *fm-\*.sh* wrapper scripts to override the database, the thread count and
-  the scanned directories.
+  the scanned directories. **FM_VIDEO_DIRS** has no default, and **fm-scan-Video.sh**
+  exits 1 without it. Set it in the environment, or in the file *fm-local.sh* beside the
+  wrappers, which is not committed.
 
 - **VIRTUAL_ENV**
 
@@ -485,15 +487,15 @@ tooling around it and are listed because they are easily mistaken for program op
 Index two trees with eight threads, keeping the database off both of them:
 
 ```
-filemanager --threads 8 --db-path /var/lib/filemanager/home2.db \
-    scan /home2,/mnt/internal/BACKUP/00
+filemanager --threads 8 --db-path /var/lib/filemanager/data.db \
+    scan /data,/mnt/backup
 ```
 
 Run the same scan from **cron**(8), checking the status that matters:
 
 ```
-filemanager --threads 8 --db-path /var/lib/filemanager/home2.db \
-    scan /home2 2>/dev/null
+filemanager --threads 8 --db-path /var/lib/filemanager/data.db \
+    scan /data 2>/dev/null
 case $? in
     0) ;;                                  # complete
     3) echo "PARTIAL INDEX - see the failed paths above" >&2 ;;
@@ -504,8 +506,8 @@ esac
 Report what the audit would delete, before letting it delete anything:
 
 ```
-filemanager --db-path /var/lib/filemanager/home2.db audit-db --dry-run
-filemanager --db-path /var/lib/filemanager/home2.db audit-db \
+filemanager --db-path /var/lib/filemanager/data.db audit-db --dry-run
+filemanager --db-path /var/lib/filemanager/data.db audit-db \
     --exclude-prefix /mnt/offline,/mnt/other
 ```
 
@@ -513,28 +515,28 @@ Read the stored checksums back for one volume, which is the only way to find cor
 that has already happened:
 
 ```
-filemanager --threads 8 --db-path /var/lib/filemanager/home2.db \
-    verify-db --prefix /mnt/internal/BACKUP/00
+filemanager --threads 8 --db-path /var/lib/filemanager/data.db \
+    verify-db --prefix /mnt/backup
 ```
 
 Write a script that keeps the copy under the organized tree and removes the others, read
 it, run it, and remove the rows of the files it removed:
 
 ```
-filemanager --db-path /var/lib/filemanager/home2.db report-duplicates \
-    --keep-path-prefix /mnt/attached/RAID5/01/Video/BEST > remove.sh
+filemanager --db-path /var/lib/filemanager/data.db report-duplicates \
+    --keep-path-prefix /mnt/vol1/Video/Library > remove.sh
 less remove.sh
 bash remove.sh > removed.log
-filemanager --db-path /var/lib/filemanager/home2.db audit-db \
+filemanager --db-path /var/lib/filemanager/data.db audit-db \
     --removed-log removed.log
 ```
 
 Report only groups of three or more identical files, then remove a subtree's records:
 
 ```
-filemanager --db-path /var/lib/filemanager/home2.db \
+filemanager --db-path /var/lib/filemanager/data.db \
     report-duplicates --min-duplicates 3
-filemanager --db-path /var/lib/filemanager/home2.db \
+filemanager --db-path /var/lib/filemanager/data.db \
     remove-record '/mnt/retired/.*' --regex
 ```
 

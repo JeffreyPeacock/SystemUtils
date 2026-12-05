@@ -94,7 +94,7 @@ python -m mypy src/
 scripts/build-pyz.sh     # -> dist/FileManager.pyz (~96K); optional arg overrides
 FM_ALLOW_DIRTY=1 scripts/build-pyz.sh    # build anyway; artifact says "dirty at build time"
 ./dist/FileManager.pyz --version         # the commit it was built from
-sudo ./dist/FileManager.pyz --threads 8 --db-path /var/lib/filemanager/home2.db --min-size 0 scan /home2
+sudo ./dist/FileManager.pyz --threads 8 --db-path /var/lib/filemanager/data.db --min-size 0 scan /data
 ```
 
 **`sudo python src/main.py` runs the wrong interpreter.** `sudo` resolves
@@ -110,7 +110,7 @@ rebuilds it in CI; its load-bearing assertion is that the archive holds no
 `(mtime, size)`.
 
 **No test may write into the real `dist/`** (#78). `dist/FileManager.pyz` is
-the file the Desktop-Ops installer reads, and until #78 the default-path test
+the file the deployment installer reads, and until #78 the default-path test
 ran `scripts/build-pyz.sh` with no argument, so every full run of the suite
 replaced it with a dirty build of the branch under test. That replaced a release
 bundle waiting to be installed. The default-path test now builds from a copy of
@@ -120,7 +120,7 @@ if any file under `dist/` was created, changed or removed.
 
 ## Testing
 
-**659 tests across 41 modules, all passing, no xfails** (in a fresh clone and in CI; a checkout that has the gitignored `cmpdirs.sh` collects 2 more, from `tests/test_script_conventions.py`). Coverage is on by default
+**659 tests across 41 modules, all passing, no xfails** (in a fresh clone and in CI; `tests/test_script_conventions.py` collects 2 more for the gitignored `cmpdirs.sh` and 3 for `fm-local.sh`). Coverage is on by default
 via `pytest.ini` (`--cov=src --cov-branch`), writes `coverage.xml` and
 `test-results.xml`, and enforces `--cov-fail-under=99` against a measured
 **99.84%** combined line+branch coverage.
@@ -332,7 +332,7 @@ rewritten the same day when #6 and #7 landed.
 - **An invalid invocation exits non-zero.** 1 for a missing or invalid argument, 2 for an argparse rejection, 0 for `help` (#23). Scripts under `set -e` therefore stop, which they did not before.
 - **`verify-db` is the only action that can detect corruption, and it never writes.** `scan` and `audit-db` both compare `(size, mtime)` and skip hashing when they match, so they skip exactly the files whose contents were in question — bit rot, a bad sector and a failing cable all rewrite bytes without touching either (#50). `verify-db` rehashes unconditionally and compares against the **stored** `md5sum`. It issues one read query and no writes, deliberately: a verify that repaired the baseline on a mismatch would destroy the only evidence *and* pass on its second run. Three outcomes, never two — match, mismatch, could-not-read — and an unreadable file is **not** a pass. `tests/test_verify_db.py` also records that `scan` and `audit-db` still miss corruption in place, because that is the action's whole reason for existing.
 - **The database's directory is checked before anything opens it, never created, and a problem exits 5** (#69). `_database_directory_problem` in `src/main.py` runs after the header and before `initialize_db`, with four messages: does not exist, not a directory, not writable, and cannot check (an unsearchable ancestor, which `os.path.isdir` would have called missing). Writability is checked **only when the database file does not exist yet**, so a report off an existing database in a read-only directory still runs. 5 is not 1: the argument was well formed. Before #69 the run died in sqlite3 with a traceback and exited 1 by accident, as Python's status for an uncaught exception. `tests/test_database_directory.py`; with the check disabled, 8 of its 11 tests fail, and the 3 that pass assert the healthy cases.
-- **A file name that is not valid UTF-8 cannot stop a run, and the scan lists it to be renamed** (#82). Python decodes such a name with `surrogateescape` (0x82 becomes U+DC82), and a UTF-8 locale writes stdout in strict mode, so before #82 one such path in the scan summary raised `UnicodeEncodeError` after a three-day `/home2` scan and the run exited 1, not 3. Two layers: `main()` sets stdout to `errors='backslashreplace'` before anything prints, and the header and the three summaries print such paths with `utils.display_path`, a bash `$'...'` string with the exact bytes (`shell_quoted`). The scan summary puts these names in their own untruncated block, with a directory listed once and its file count (`name_to_rename`). The other failures follow as `other failures (N):`. Such a file is still counted as failed, because sqlite3 cannot bind it (#83, open). **The subprocess tests set `LC_ALL=C.UTF-8`**: in the C locale Python uses `surrogateescape` on stdout and the old code passed. `tests/test_non_utf8_names.py`. Without the stdout setting the report test fails, and without `display_path` 7 tests fail.
+- **A file name that is not valid UTF-8 cannot stop a run, and the scan lists it to be renamed** (#82). Python decodes such a name with `surrogateescape` (0x82 becomes U+DC82), and a UTF-8 locale writes stdout in strict mode, so before #82 one such path in the scan summary raised `UnicodeEncodeError` after a three-day `/data` scan and the run exited 1, not 3. Two layers: `main()` sets stdout to `errors='backslashreplace'` before anything prints, and the header and the three summaries print such paths with `utils.display_path`, a bash `$'...'` string with the exact bytes (`shell_quoted`). The scan summary puts these names in their own untruncated block, with a directory listed once and its file count (`name_to_rename`). The other failures follow as `other failures (N):`. Such a file is still counted as failed, because sqlite3 cannot bind it (#83, open). **The subprocess tests set `LC_ALL=C.UTF-8`**: in the C locale Python uses `surrogateescape` on stdout and the old code passed. `tests/test_non_utf8_names.py`. Without the stdout setting the report test fails, and without `display_path` 7 tests fail.
 - **`report-duplicates` prints a bash script, and the whole of stdout is that script** (#89). Line 1 is `#!/bin/bash`, line 2 `export LC_ALL=C`, and the run header, `# Found N duplicates` and a database-directory error are `#` comments, so `> remove.sh` gives a file bash runs. The keep rule is `src/removal.py`, `choose_keep`, a pure function (#87, #88). A preamble function `unchanged` tests every file for regular, not a symlink, recorded size, and recorded mtime within 1 ms (float vs `stat` truncation): a kept file that fails skips its group (#90), a copy that fails is kept (#100), a gone copy is passed over. The script exits 3 if it skipped anything, and its stdout holds only `rm -v`'s `removed` lines. `tests/test_removal_script.py` runs the script with bash on real files; each guard was removed and seen to fail.
 - **`audit-db --removed-log` decodes bash quoting, not `'<path>'`** (#91). `rm -v` writes `"it's"`, `'nl'$'\n''x'` and, under the script's `LC_ALL=C`, `$'\303\251'` for non-ASCII; `src/removed_log.py` decodes all of them to the exact bytes (`shlex` cannot read `$'...'`). It walks nothing else. An unparsed line, a file still present, or an `lstat` error is a failure (exit 3) and the row stays; a path with no row is `not recorded`, not a failure, so a log can be given twice. `--exclude-prefix` and `--prune-missing-dirs` with it exit 1. `tests/test_removed_log.py` holds the measured lines.
 - **The size and mtime stored with a checksum come from the descriptor that was hashed** (#97). `hash_file` `fstat`s before and after the read; a change raises `FileChangedWhileHashed` (an OSError: scan failure, exit 3) and nothing is stored. Older bundles read them by path after the hash; `scripts/find_damaged_rows.py` finds the rows they damaged.
@@ -366,13 +366,14 @@ pyenv shim, so a bare `python` can be a different interpreter from the one
 `pyenv version` reports.
 
 Overrides, all environment variables: `FM_DB` (default `/home/public/Video.db`),
-`FM_THREADS` (8), `FM_VIDEO_DIRS`. Each run prints the resolved directory,
-interpreter, database and thread count before doing anything.
+`FM_THREADS` (8). `FM_VIDEO_DIRS` has **no default**: the real list goes in the
+gitignored `fm-local.sh`, sourced by `fm-common.sh`, because this repo is public.
+Each run prints the resolved settings before doing anything.
 
 **`fm-audit-db-Video.sh` defaults to `--dry-run`** and needs `--commit` to
 remove rows.
 
-Until #9 these scripts began `cd /home/jeffp/Workspace/FileManager` — a symlink
+Until #9 these scripts began `cd /home/<user>/Workspace/FileManager` — a symlink
 to an **older copy** of this project with its own `.venv` — so a fix landed here
 never reached the scheduled scans. `tests/test_script_conventions.py` now pins
 that: no wrapper may hard-code an absolute `cd` or activate a `.venv`, and

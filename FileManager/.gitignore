@@ -6,3 +6,7 @@ cmpdirs.sh
 
 # Copilot session transcript kept for reference, not part of the source.
 CoPilot.log
+
+# Settings for one machine, read by fm-common.sh. Real directory names do not
+# belong in this public repository.
+fm-local.sh

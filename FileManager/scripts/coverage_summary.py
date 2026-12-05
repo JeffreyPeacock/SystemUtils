@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Render coverage.xml and test-results.xml as a readable markdown summary.
 
-Ported from CaptureServer's scripts/coverage_summary.py. Standard library only.
+Ported from the coverage summary script of a reference project. Standard
+library only.
 
 Why this exists: pytest prints a coverage table that scrolls past, and the one
 number that survives is the total. The per-file breakdown is what shows *where*

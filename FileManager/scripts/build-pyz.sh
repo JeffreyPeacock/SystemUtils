@@ -10,7 +10,7 @@
 #
 # The NAME is the repository owner's choice (2026-11-16): `fm` was too short to
 # recognise in a process list or a log. #54 had specified `filemanager.pyz`;
-# the change is recorded on that ticket, because the Desktop-Ops installer
+# the change is recorded on that ticket, because the deployment installer
 # reads this path and a silent rename breaks it. dist/ and build/ are
 # gitignored -- this is a build artifact, not something to commit.
 #
@@ -27,7 +27,7 @@
 # WHY THIS EXISTS AT ALL: sudo AND THE WRONG INTERPRETER
 #
 # A whole-filesystem scan has to run as root -- thousands of files under
-# /home2 are unreadable to an ordinary user, and a file the scanner cannot
+# /data are unreadable to an ordinary user, and a file the scanner cannot
 # read contributes nothing to the database.
 #
 # But `sudo python src/main.py` does not do what it looks like. sudo resolves
@@ -53,7 +53,7 @@
 #   `/usr/bin/python3 -I -B` dies with `Unknown option: - ` and exit 2, because
 #   "-I -B" arrives as one string.
 #
-# Fixed by agreement with the Desktop-Ops consumer (#54), whose installer
+# Fixed by agreement with the deployment installer (#54), whose installer
 # asserts on `head -1`.
 
 set -euo pipefail
@@ -173,4 +173,4 @@ echo
 echo 'Run a scan as root. Keep the database OUTSIDE every scanned tree --'
 echo 'a .db inside the target is found by os.walk and scanned like any other file:'
 echo
-echo "    sudo ${OUTPUT} --threads 8 --db-path /var/lib/filemanager/home2.db scan /home2"
+echo "    sudo ${OUTPUT} --threads 8 --db-path /var/lib/filemanager/data.db scan /data"

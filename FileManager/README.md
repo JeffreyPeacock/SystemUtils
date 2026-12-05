@@ -117,8 +117,8 @@ FileManager run
 started : 2026-11-17 13:20:32 MST
 version : b91d5ae447714e46e2127727c155b0b3fb283c4f (source checkout, clean)
 action  : scan
-paths   : /home2
-db      : /var/lib/filemanager/home2.db
+paths   : /data
+db      : /var/lib/filemanager/data.db
 threads : 8
 ```
 
@@ -130,8 +130,8 @@ wrong zone here. `help` and `--version` print no header.
 ```
 scan complete: 4821 hashed, 1337903 skipped unchanged, 2 failed
 failed (2):
-  /home2/some/file: [Errno 13] Permission denied: '/home2/some/file'
-  /home2/other/file: [Errno 5] Input/output error
+  /data/some/file: [Errno 13] Permission denied: '/data/some/file'
+  /data/other/file: [Errno 5] Input/output error
 ```
 
 All the per-file logging goes to stderr, so the summary survives the
@@ -144,8 +144,8 @@ into `mv` (#82):
 
 ```
 names not valid UTF-8 (1), so 3 file(s) were not recorded; rename these to record them:
-  $'/home2/dir\x82'  (3 files)
-$ mv $'/home2/dir\x82' /home2/dir-renamed
+  $'/data/dir\x82'  (3 files)
+$ mv $'/data/dir\x82' /data/dir-renamed
 ```
 
 | Exit | Meaning |
@@ -199,7 +199,7 @@ from the pyenv shim, so it silently runs a different interpreter or none at all.
 
 ```sh
 scripts/build-pyz.sh      # -> dist/FileManager.pyz, about 96K
-sudo ./dist/FileManager.pyz --threads 8 --db-path /var/lib/filemanager/home2.db --min-size 0 scan /home2
+sudo ./dist/FileManager.pyz --threads 8 --db-path /var/lib/filemanager/data.db --min-size 0 scan /data
 ```
 
 `scripts/build-pyz.sh` uses `python -m zipapp` from the standard library and

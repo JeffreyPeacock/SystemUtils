@@ -76,7 +76,7 @@ def test_an_action_that_does_not_take_it_refuses_it(run_cli, db_path, action):
 
 
 def test_the_usage_text_names_the_option(run_cli):
-    # Desktop-Ops' wrapper looks for this name in the help to decide whether
+    # The deployment wrapper looks for this name in the help to decide whether
     # the installed bundle takes the option.
     assert "--min-size" in run_cli("--help").stdout
 
@@ -256,6 +256,43 @@ ROOT = Path(__file__).resolve().parent.parent
 @pytest.mark.parametrize("wrapper", ["fm-scan-Video.sh", "fm-scan-unique.sh"])
 def test_a_wrapper_passes_the_option(wrapper):
     assert '--min-size "$FM_MIN_SIZE"' in (ROOT / wrapper).read_text()
+
+
+def _video_wrapper_copy(tmp_path: Path) -> Path:
+    """fm-scan-Video.sh and fm-common.sh in a directory of their own, so the
+    checkout's gitignored fm-local.sh is not read."""
+    home = tmp_path / "wrappers"
+    home.mkdir()
+    for name in ("fm-scan-Video.sh", "fm-common.sh"):
+        (home / name).write_text((ROOT / name).read_text())
+    return home
+
+
+def _run_video_wrapper(home: Path, tmp_path: Path, **extra: str):
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
+           "FM_DB": str(tmp_path / "x.db"), **extra}
+    return subprocess.run(["bash", str(home / "fm-scan-Video.sh")],
+                          capture_output=True, text=True, env=env, check=False)
+
+
+def test_the_video_wrapper_has_no_directories_of_its_own(tmp_path):
+    """The repository is public, so the list of trees is not in it."""
+    home = _video_wrapper_copy(tmp_path)
+    result = _run_video_wrapper(home, tmp_path, FM_MIN_SIZE="0")
+    assert result.returncode == 1
+    assert "set FM_VIDEO_DIRS" in result.stderr
+    assert not (tmp_path / "x.db").exists()
+
+
+def test_the_video_wrapper_reads_fm_local(tmp_path):
+    """fm-local.sh supplies the list. FM_MIN_SIZE is left unset, so the run
+    stops at the next check, after it printed the list it read."""
+    home = _video_wrapper_copy(tmp_path)
+    (home / "fm-local.sh").write_text('FM_VIDEO_DIRS="${FM_VIDEO_DIRS:-/x/Video}"\n')
+    result = _run_video_wrapper(home, tmp_path)
+    assert "video dirs : /x/Video" in result.stdout
+    assert "set FM_MIN_SIZE" in result.stderr
+    assert result.returncode == 1
 
 
 def test_a_wrapper_refuses_to_run_without_a_value(tmp_path):

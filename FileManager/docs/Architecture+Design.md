@@ -6,22 +6,22 @@ existed are reconstructed from the code and are marked as such.
 
 ---
 
-## Test fixtures port the shape of CaptureServer's conftest, not its contents
+## Test fixtures port the shape of a reference project's conftest, not its contents
 
 **Problem.** `file_ops.py` and `reporting.py` sat at 14% and 16% coverage. The
 reason was not difficulty but setup cost: every test first had to build a
 database and a tree of files with known duplicate relationships, so no test got
-written. CaptureServer is the reference project and has a mature `conftest.py`,
-which made "port it" the obvious move.
+written. The model was a larger reference project, a web service with a mature
+`conftest.py`, which made "port it" the obvious move.
 
 **Decision.** Port the *shape* — a fresh resource per test, isolated from the
-repository — and none of the contents. Roughly 120 of CaptureServer's 159
-conftest lines are `autouse` mocks for S3, Celery, FCM, email and rate
-limiters. FileManager talks to no external service, so there is nothing to
+repository — and none of the contents. Most of the reference conftest is
+`autouse` mocks for the external services of a web service: object storage, a
+task queue, push notifications, email and rate limiters. FileManager talks to no external service, so there is nothing to
 mock and those lines would have been inert scaffolding that future readers
 assume is load-bearing.
 
-**What replaced them** is the part CaptureServer has no equivalent of: a fixture
+**What replaced them** is the part the reference project has no equivalent of: a fixture
 tree whose duplicate relationships are known in advance. Its shape is chosen,
 not incidental:
 
@@ -430,7 +430,7 @@ untested code. The floor stays at 99; a ratchet does not move down.
 
 ## The bundle is a zipapp with an absolute isolated-mode shebang
 
-**Problem.** The scan that this tool exists to run — a checksum baseline over `/home2`
+**Problem.** The scan that this tool exists to run — a checksum baseline over `/data`
 and a backup volume — has to run as root, because the trees contain files the developer
 account cannot read, and a file skipped for permissions is recorded as nothing at all.
 But the project's interpreter is a pyenv virtualenv in the developer's home directory.
@@ -627,7 +627,7 @@ that checking found one that could not (§3a, and #57's lock test).
 
 ## A run states its configuration on the channel that survives redirection
 
-A scan of `/home2` takes 20+ hours, runs as root from cron, and produces a
+A scan of `/data` takes 20+ hours, runs as root from cron, and produces a
 database a human will later delete files on the strength of. The only durable
 account of it is its log — read days afterwards, by which time the command line,
 the working directory and the state of the checkout are all gone.
@@ -923,7 +923,7 @@ thread and hand paths to `--threads` workers through a `Queue`. The walk reads
 only metadata and the workers hash contents, so on a baseline scan, where every
 file is new, the producer is orders of magnitude faster. The queue was
 unbounded, so the producer queued the whole tree before the workers caught up:
-about 0.63 GiB of path strings for the 5.58M files on `/home2`. Memory followed
+about 0.63 GiB of path strings for the 5.58M files on `/data`. Memory followed
 the size of the tree rather than the amount of work in progress, and the
 failure was the OOM killer partway through a 20-hour run, which reports nothing.
 Exit 3 (#57) covers files that could not be read, not a process that was killed.
@@ -970,7 +970,7 @@ recorded in the results. Filed as #75.
 
 **The problem.** Every action that walks a tree opened whatever `os.walk`
 listed under `files`, and that list includes devices, FIFOs, sockets and
-symlinks. The mahtoh baseline scan of `/home2` never finished. One worker read a
+symlinks. The baseline scan of `/data` never finished. One worker read a
 copied `/dev/random` in a backed-up postfix chroot for about 36 hours, because
 a character device never reaches end of file. Another worker was blocked in
 `open()`, which is how a FIFO with no writer behaves. A root `rsync -a` backup
@@ -1065,7 +1065,7 @@ recording three tests failed in about one second.
 
 ## The test suite must not write into the real `dist/` (#78)
 
-**Problem.** `dist/FileManager.pyz` is the path the Desktop-Ops installer
+**Problem.** `dist/FileManager.pyz` is the path the deployment installer
 reads. The test that checks the default output path ran the real
 `scripts/build-pyz.sh` with no argument and `FM_ALLOW_DIRTY=1`, so every full
 test run replaced that file with a dirty build of the checked-out branch. On
@@ -1146,7 +1146,7 @@ that works.
 submitted one future per row before it collected any result. Both grew with the
 database, and both reached their peak before the first file was hashed. The
 ticket measured 253 bytes per row for the list, which is about 1.31 GiB for
-/home2. Measured under `tracemalloc` with the futures included, the old code
+/data. Measured under `tracemalloc` with the futures included, the old code
 used about 2,000 bytes per row: 41 MB at 20,000 rows and 120 MB at 60,000.
 
 **Decision.** Two changes, because either one alone leaves memory that grows
@@ -1198,7 +1198,7 @@ No restart option is added here.
 **Problem.** Linux allows any bytes except `/` and NUL in a file name. Python
 decodes a byte that is not valid UTF-8 with `surrogateescape`, so the byte 0x82
 becomes the character U+DC82. With a UTF-8 locale, Python writes stdout in
-strict mode, and such a character raises `UnicodeEncodeError`. The /home2
+strict mode, and such a character raises `UnicodeEncodeError`. The /data
 baseline scan ran for three days, then crashed in the summary print on one
 such path. The run exited 1, not 3. The summary was lost, and the 174 failed
 paths were not printed. In the C locale, Python uses `surrogateescape` on
@@ -1213,7 +1213,7 @@ caller.
 - The header and the summaries of `scan`, `audit-db` and `verify-db` print a
   path through `utils.display_path`. A valid name prints unchanged. Any other
   name prints as a bash `$'...'` string that holds its exact bytes, for
-  example `$'/home2/caf\x82.txt'`. The owner asked for this form, because the
+  example `$'/data/caf\x82.txt'`. The owner asked for this form, because the
   operator can paste it into `mv` to rename the file.
 
 The scan summary lists these names in their own block, before the other
@@ -1383,8 +1383,8 @@ hash. If the file changed during the read, the row held a checksum of the old
 contents, or of a mix of old and new blocks, with the size and mtime of the
 new version. The skip check compares only size and mtime, so every later
 `scan` and `audit-db` skipped the file and the wrong checksum stayed. Only
-`verify-db` could find it. On mahtoh the nightly `rsync -av` into `/home2/jeffp`
-ran during the `/home2` scans, so the case was not only theoretical.
+`verify-db` could find it. On the host the nightly `rsync -av` into `/data/<user>`
+ran during the `/data` scans, so the case was not only theoretical.
 
 **Decision.** `hash_file` (`src/md5sum.py`) returns the checksum with the size
 and mtime from the `fstat` of the open descriptor, taken before the first
@@ -1409,7 +1409,7 @@ corruption. The stored mtime keeps the form `int(st_mtime * 1000)`, so no
 existing database is rehashed.
 
 **The rows damaged before the fix** are found by `scripts/find_damaged_rows.py`
-(PR #101), agreed with Desktop-Ops on #97. A damaged row's file changed during
+(PR #101), agreed with the deployment operator on #97. A damaged row's file changed during
 a run, so the run windows narrow the audit to one `lstat` per row: the ctime
 inside a window with the size and mtime unchanged, or the stored mtime inside
 a window. `--rehash` reads only the flagged files. On 2026-12-02 the `Video.db`

@@ -9,9 +9,10 @@ Two things were stopping tests from being written, and both are here:
    queries first had to construct a tree of files with known relationships.
    That is `dup_tree`, and its shape is deliberate -- see `DuplicateTree`.
 
-The upstream model for this is CaptureServer's `conftest.py`, but only in
-shape. Roughly 120 of its 159 lines are `autouse` mocks for S3, Celery, FCM,
-email and rate limiters. FileManager talks to no external service, so there is
+The model for this is the `conftest.py` of a larger reference project, a web
+service, but only in shape. Most of its lines are `autouse` mocks for external
+services: object storage, a task queue, push notifications, email and rate
+limiters. FileManager talks to no external service, so there is
 nothing to mock; what transfers is the pattern of a fresh resource per test.
 """
 
@@ -209,7 +210,7 @@ def _dist_state() -> dict[str, tuple[int, int, str]]:
 def _dist_is_not_touched():
     """Fail the run if any test changed the real `FileManager/dist/` (#78).
 
-    `dist/FileManager.pyz` is the file the Desktop-Ops installer reads. A test
+    `dist/FileManager.pyz` is the file the deployment installer reads. A test
     that built into it replaced a release bundle waiting to be installed with a
     dirty build of the branch under test, and the installer has no expected
     sha256 to notice. A test that needs a build writes it under `tmp_path`.
@@ -227,8 +228,9 @@ def _dist_is_not_touched():
 #
 # main() is 107 statements of argparse setup and dispatch, and none of it was
 # reachable from a test: it reads sys.argv, prints to stdout, and lets argparse
-# raise SystemExit. CaptureServer has no equivalent to copy -- its entry point
-# is a FastAPI app driven through TestClient, which does not apply to a CLI.
+# raise SystemExit. The reference project has no equivalent to copy -- its entry
+# point is a web application driven through a test client, which does not apply
+# to a CLI.
 
 
 @dataclass

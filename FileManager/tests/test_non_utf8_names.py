@@ -2,7 +2,7 @@
 must be reported in a form the operator can use to rename it.
 
 Python decodes such a name with `surrogateescape`, so the byte 0x82 becomes
-U+DC82. In a UTF-8 locale stdout encodes in strict mode, and a /home2 baseline
+U+DC82. In a UTF-8 locale stdout encodes in strict mode, and a /data baseline
 scan crashed in `_print_scan_summary` after three days, exiting 1 instead of 3.
 
 The subprocess tests set `LC_ALL=C.UTF-8`, because the crash depends on the
@@ -53,8 +53,8 @@ def _run(*args, locale="C.UTF-8"):
 # --- the helpers -------------------------------------------------------------
 
 def test_a_valid_name_is_printed_unchanged():
-    assert display_path("/home2/café.txt") == "/home2/café.txt"
-    assert is_valid_utf8("/home2/café.txt")
+    assert display_path("/data/café.txt") == "/data/café.txt"
+    assert is_valid_utf8("/data/café.txt")
 
 
 def test_a_row_with_no_path_prints_as_none():
@@ -63,9 +63,9 @@ def test_a_row_with_no_path_prints_as_none():
 
 
 def test_the_shell_form_holds_the_exact_bytes():
-    path = os.fsdecode(b"/home2/" + BAD)
+    path = os.fsdecode(b"/data/" + BAD)
     assert not is_valid_utf8(path)
-    assert shell_quoted(path) == "$'/home2/caf\\x82.txt'"
+    assert shell_quoted(path) == "$'/data/caf\\x82.txt'"
     assert display_path(path) == shell_quoted(path)
 
 
@@ -102,10 +102,10 @@ def test_mv_renames_the_file_from_the_printed_form(tmp_path):
 
 
 def test_the_name_to_rename_is_the_first_bad_component():
-    d = os.fsdecode(b"/home2/dir\x82")
+    d = os.fsdecode(b"/data/dir\x82")
     assert name_to_rename(d + "/a/b.txt") == d
-    assert name_to_rename("/home2/ok/" + os.fsdecode(BAD)) == (
-        "/home2/ok/" + os.fsdecode(BAD))
+    assert name_to_rename("/data/ok/" + os.fsdecode(BAD)) == (
+        "/data/ok/" + os.fsdecode(BAD))
 
 
 # --- the summaries -------------------------------------------------------------
@@ -161,7 +161,7 @@ def test_the_audit_summary_prints_bad_names_in_shell_form(capsys):
 # --- whole runs, in a UTF-8 locale -----------------------------------------------
 
 def test_a_scan_with_a_bad_name_exits_3_and_names_it(tmp_path):
-    """The /home2 crash, reproduced and fixed. It exited 1 with a traceback."""
+    """The /data crash, reproduced and fixed. It exited 1 with a traceback."""
     tree = tmp_path / "tree"
     tree.mkdir()
     _bad_file(tree)
@@ -216,7 +216,7 @@ def test_a_report_that_prints_a_bad_name_does_not_crash(tmp_path):
 
 
 def test_a_valid_path_has_no_name_to_rename():
-    assert name_to_rename("/home2/ok/file.txt") == "/home2/ok/file.txt"
+    assert name_to_rename("/data/ok/file.txt") == "/data/ok/file.txt"
 
 
 def test_a_stdout_that_cannot_be_reconfigured_is_left_alone(monkeypatch):
