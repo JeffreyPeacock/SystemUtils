@@ -20,22 +20,16 @@ points. Its output is a list of files a human may then delete — a wrong answer
 has consequences past this process, which is what makes the correctness notes
 below worth reading before changing anything.
 
-`docs/REQUIREMENTS.txt` is the original specification. Its "full featured
-graphical user-interface" requirement is **not met here, and will not be**: the
-GUI left this project in #51 and becomes a separate application (#53). This is
-a headless CLI scanner — no Tk, no display, no optional GUI flag. The 95%
-coverage requirement is **met**, at 99.84%; epic #8 and its children #32-#36
-and #45 are closed.
+`docs/REQUIREMENTS.txt` is the original specification. Its GUI requirement is
+**not met here, and will not be**: the GUI left in #51 and becomes a separate
+application (#53). The 95% coverage requirement is met (epic #8, closed).
 
 ## Tech Stack
 
 **Python 3.14.7** · **sqlite3** · **hashlib** · **argparse** · **threading** + **concurrent.futures** + **queue** · **pytest** + **pytest-cov** + **pytest-timeout** (`pytest.ini`) · **mypy** (`mypy.ini`).
 
-**No tkinter, and nothing else optional.** The GUI moved out in #51, so this
-runs on any Python 3 without Tk installed, and CI no longer has to verify
-tkinter before the suite. It also means the tool can be pinned to a specific
-system interpreter in isolated mode, which a Tk dependency would have made
-fragile.
+**No tkinter, and nothing else optional** (#51), so the bundle can pin a system
+interpreter in isolated mode. Reasoning in `docs/Architecture+Design.md`.
 
 Standard library only — there are no runtime dependencies. `requirements.txt` is
 deliberately empty of packages; test and type tooling is in
@@ -98,25 +92,17 @@ sudo ./dist/FileManager.pyz --threads 8 --db-path /var/lib/filemanager/data.db -
 ```
 
 **`sudo python src/main.py` runs the wrong interpreter.** `sudo` resolves
-`python` from *root's* PATH, not the pyenv shim, so it silently picks a
-different interpreter or none. `scripts/build-pyz.sh` solves exactly that by
-pinning `/usr/bin/python3 -I` into a `zipapp` archive — stdlib only, no
-vendoring, about 96K (#52). It verifies the artifact by **running** it from `/`,
-because a zipapp can be written successfully and still be unrunnable, and
-running it from inside this directory would let `src.` imports resolve from the
-working directory rather than from the archive. `tests/test_build_pyz.py`
-rebuilds it in CI; its load-bearing assertion is that the archive holds no
-`.pyc`, since `cp -r src` copies bytecode and CPython invalidates on
-`(mtime, size)`.
+`python` from *root's* PATH, not the pyenv shim. `scripts/build-pyz.sh` pins
+`/usr/bin/python3 -I` into a stdlib-only `zipapp` (#52). It verifies the
+artifact by **running** it from `/`, so `src.` imports cannot resolve from the
+working directory. `tests/test_build_pyz.py` asserts the archive holds no
+`.pyc` (CPython invalidates on `(mtime, size)`).
 
-**No test may write into the real `dist/`** (#78). `dist/FileManager.pyz` is
-the file the deployment installer reads, and until #78 the default-path test
-ran `scripts/build-pyz.sh` with no argument, so every full run of the suite
-replaced it with a dirty build of the branch under test. That replaced a release
-bundle waiting to be installed. The default-path test now builds from a copy of
-`src/` and `scripts/` committed into a scratch repository under `tmp_path`, and
-a session fixture in `tests/conftest.py` (`_dist_is_not_touched`) fails the run
-if any file under `dist/` was created, changed or removed.
+**No test may write into the real `dist/`** (#78). The deployment installer
+reads `dist/FileManager.pyz`, and a full suite run once replaced it with a
+dirty build. The default-path test builds in a scratch repository under
+`tmp_path`, and `_dist_is_not_touched` in `tests/conftest.py` fails the run if
+any file under `dist/` changed.
 
 ## Testing
 
@@ -126,34 +112,18 @@ via `pytest.ini` (`--cov=src --cov-branch`), writes `coverage.xml` and
 **99.84%** combined line+branch coverage.
 
 Per-module figures live in `.coverage-summary.md`, regenerated every run and
-committed — read that rather than duplicating a table here that goes stale. As
-as of 2026-09-04 every measured module is at 100% line and branch except
-`main`, at 99.5%/98.0%. The two statements left there are uncovered on purpose
-and named in `tests/test_main_dispatch.py`: `sys.exit(main())` runs only when
-the file is executed as a script, and the fall-through past the last `elif` is
-unreachable because argparse rejects anything outside `choices`. Forcing either
-would assert on a state the CLI cannot produce.
+committed — read that rather than duplicating a table here. The statements
+left uncovered in `main` are uncovered on purpose and named in
+`tests/test_main_dispatch.py`: both are states the CLI cannot produce.
 
-**Nothing is omitted from measurement.** `.coveragerc` has no `omit` key at all
-— `src/gui.py` was the only entry, from #45 until #51 removed the GUI from this
-project. Coverage now covers all of `src/`. The omit list has to live in
-`.coveragerc` rather than `pytest.ini`, because coverage.py does not read
-`pytest.ini`.
-
-**Adding the first exclusion back needs three things**, and
-`tests/test_coverage_config.py` enforces each: a reason in `EXCLUSION_REASONS`
-(`scripts/coverage_summary.py`), a ticket, and an edit to that test, which
-currently asserts the live config omits nothing. The third is the real control —
-it stops an exclusion being slipped in as a one-line config change.
-
-**The guard is tested against synthetic configs, not the live one.** With an
-empty omit list, every "for each omitted file" assertion iterates nothing and
-passes without testing anything — which looks identical to a working guard
-(§3a). So the renderer is driven with a fabricated `coverage.xml` and a
-fabricated omit list, covering an omission with a reason, one without (renders a
-⚠️ warning), and one that is not taking effect (the file still appears in the
-measured table). That is why the machinery survives with an empty dict rather
-than being deleted and rewritten later from memory.
+**Nothing is omitted from measurement.** `.coveragerc` has no `omit` key
+(coverage.py does not read `pytest.ini`). **Adding the first exclusion back
+needs three things**, and `tests/test_coverage_config.py` enforces each: a
+reason in `EXCLUSION_REASONS` (`scripts/coverage_summary.py`), a ticket, and an
+edit to that test, which asserts the live config omits nothing. That test drives
+the renderer with a fabricated `coverage.xml` and omit list, because with an
+empty list every "for each omitted file" assertion passes on nothing (§3a).
+Keep the machinery and the empty dict.
 
 **The floor is a ratchet — it only goes up.** Raise `--cov-fail-under` in the
 same PR that raises real coverage; never lower it to make a red build green.
@@ -167,11 +137,8 @@ had been guarding nothing. **`db` left it in #60**, and that one needed work: a
 
 **Re-run mypy with the stanzas stripped when checking the ratchets, and compare
 the per-module counts against what `mypy.ini` says it covers.** An exempt module
-absorbs a *new* error without `python -m mypy src/` noticing: #57 added
-`counts['failures']` to a dict inferred as `dict[str, int]`, taking `src/db.py`
-to 3 errors against the 2 documented, and the suite stayed green. #61 patched it
-with `dict[str, Any]`; #60 replaced that with a `TypedDict` and retired the
-stanza. Reasoning in repo-root `docs/Development-Principles.md` §4.
+absorbs a *new* error without `python -m mypy src/` noticing, as #57 did in
+`src/db.py` while the suite stayed green. Reasoning in repo-root `docs/Development-Principles.md` §4.
 
 **`audit_db` returns an `AuditCounts` TypedDict, and the caller is checked
 against it.** `src/main.py` was never exempt, so before #60 it typechecked only
@@ -189,16 +156,10 @@ Below them, an **Excluded from measurement** section names every file omitted in
 reads `.coveragerc`, so the two cannot drift; an omission with no recorded
 reason renders as a warning rather than disappearing.
 
-**`--no-cov` runs skip it**, and that is load-bearing rather than an
-optimisation. The hook used to regenerate the summary from whatever
-`coverage.xml` was left on disk, so a `--no-cov` run could rewrite the committed
-report from a previous run's numbers — under a different `.coveragerc`, that
-produced a report describing a configuration that was not in effect.
-
-It is tracked deliberately, not ignored: the point is to see the per-file
-numbers move in a pull request diff. That does mean a commit touching tests
-usually carries a one-line churn in this file — regenerate it (`python -m
-pytest`) and include it rather than leaving a stale one behind.
+**`--no-cov` runs skip it**, on purpose: otherwise the report is rewritten from
+the previous run's stale `coverage.xml`. It is tracked so the per-file numbers
+move in a PR diff, so a commit touching tests usually carries a one-line churn
+in it. Regenerate it with `python -m pytest` and include it.
 
 **`timeout = 60`, `timeout_method = thread` is a gate, not a nicety.** Both
 producer/consumer scans shut their workers down with one sentinel per worker,
@@ -207,12 +168,9 @@ and getting that wrong *hangs* rather than raises — #43 was exactly that, and
 the process and prints every thread's stack, naming the consumers blocked in
 `queue.get()`.
 
-Do not swap it for either of the obvious stdlib alternatives; both were tried
-and measured. pytest's own `faulthandler_timeout` dumps the same tracebacks but
-**stops nothing** — a 30s test under `faulthandler_timeout = 5` ran its full 30
-seconds and passed. A fixture running the scan on a daemon thread is worse: the
-test goes red, then the run wedges at interpreter exit, because
-`ThreadPoolExecutor`'s threads are not daemons and are joined at shutdown.
+Do not swap it for `faulthandler_timeout` (stops nothing, the test passes) or a
+daemon-thread fixture (the run wedges at exit). Both were measured: repo-root
+`docs/Development-Principles.md` §3a.
 
 Note the summary reports lines and branches **separately**, while pytest prints
 one combined figure — `--cov-fail-under` compares against the combined one, so
@@ -373,11 +331,9 @@ Each run prints the resolved settings before doing anything.
 **`fm-audit-db-Video.sh` defaults to `--dry-run`** and needs `--commit` to
 remove rows.
 
-Until #9 these scripts began `cd /home/<user>/Workspace/FileManager` — a symlink
-to an **older copy** of this project with its own `.venv` — so a fix landed here
-never reached the scheduled scans. `tests/test_script_conventions.py` now pins
-that: no wrapper may hard-code an absolute `cd` or activate a `.venv`, and
-shebang must match the executable bit across every script in the repo.
+`tests/test_script_conventions.py` pins #9: no wrapper may hard-code an
+absolute `cd` or activate a `.venv` (they once ran an older copy, so fixes never
+reached the scheduled scans), and shebang must match the executable bit.
 
 `cmpdirs.sh` is gitignored — its paths are machine-specific.
 
