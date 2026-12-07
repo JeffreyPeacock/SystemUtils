@@ -1548,3 +1548,64 @@ tree removes it. A file that grows past the floor after the size test is
 recorded by the next scan.
 
 **Related issues:** #104, #105, #106
+
+---
+
+## Filter rules decide which files a removal script keeps (#108)
+
+**Problem.** The removal script kept one file of each group and removed the
+others. Some groups hold files that must all stay. A DVD folder is the common
+case: each `.IFO` file has a `.BUP` backup with the same bytes, so every DVD
+folder makes a group, and the script removed half of each pair. In one real
+database, 614 files in DVD folders were in 122 groups. The owner also needs
+the opposite case: keep one disc folder complete, and remove a second copy of
+it from another place. A keep prefix cannot express either case.
+
+**Decision.** `report-duplicates` takes filter rules in the syntax of rsync,
+so the operator does not learn a new syntax (owner, 2026-12-04). `-` leaves a
+file out of every group, `+` treats it normally, `P` protects it, and `R`
+makes it removable. The first rule that matches the file, or a directory above
+it, decides. `src/filter_rules.py` holds the rules as pure functions of the
+path. `--filter`, `--exclude`, `--include` and `--filter-from` append to one
+list, so their order on the command line is the order of the rules.
+
+- If any rule is a `P` rule, a group keeps every protected file and removes
+  the rest. A group with no protected file removes nothing (owner,
+  2026-12-04). So does a group in which every file is protected.
+- If no rule is a `P` rule, the `-` rules only take files out of their groups,
+  and the keep rule of #87 chooses among the rest (owner, 2026-12-06). A plain
+  `--exclude` is then useful on its own.
+- `--keep-path-prefix` with a filter rule exits 1, because the two choose the
+  kept file in different ways. `P PREFIX/` does the same work (owner,
+  2026-12-06).
+- The script tests every protected file before it removes anything in the
+  group, as it tested the one kept file (#90).
+- The header lists each rule with the number of recorded files it decides.
+  The count reads every row of the database a page at a time, not only the
+  rows in groups, so a 0 means that no recorded file matches (owner,
+  2026-12-06). It is a second pass over the database.
+
+**Where it differs from rsync.** rsync walks the tree from the top, so a rule
+that matches a directory is tested before any rule on a path below it. Here the
+order of the rules decides. The owner's example needs this: `R /b/Disc2/`
+comes before `P VIDEO_RM/`, and it must win for `/b/Disc2/VIDEO_RM/x.IFO`. A
+leading `/` anchors at the root of the file system, because the database has
+no transfer root.
+
+**The directory cache.** A file is tested against each rule, and each
+directory above it is tested once and cached. The rows come sorted by path,
+so a cache of 4,096 directories holds the ones in use. A test compares the
+cached classifier, with a cache of one entry, against a direct test of every
+rule on 500 random paths.
+
+**What was ruled out.**
+
+- *A rule by file suffix.* Of the 122 DVD groups, 17 are `.VOB` files: title
+  files with the same contents, and files that match one on another disc.
+- *Keep one file when no file is protected.* The owner chose to remove
+  nothing, so a group outside every rule waits for a rule.
+- *A guard that skips the root directory `/`.* A pattern that matches `/`
+  also matches every directory one level below it, so the guard changed no
+  result, and no test could fail without it. It was removed.
+
+**Related issues:** #108, #109, #87, #90, #110
