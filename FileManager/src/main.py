@@ -14,7 +14,8 @@ import logging
 import argparse
 from collections.abc import Callable
 from src.db import (
-    AuditCounts, clear_scan_checkpoint, count_below_min_size,
+    AuditCounts, bytes_verified_since, clear_scan_checkpoint,
+    count_below_min_size, finish_run, start_run,
     save_scan_checkpoint, scan_checkpoint,
     initialize_db, audit_db, find_duplicate_groups, get_file_info,
     get_md5_by_path, iter_recorded_checksums, scan_and_report_unique_files,
@@ -35,6 +36,7 @@ from src.reporting import (
     # not the one the run started from. A 20-hour scan is long enough for the
     # file to be replaced under it.
     report_files_for_prefix,
+    report_verify_status,
 )
 from src.removal import (
     NO_PREFIX_WARNING, FilterTally, ScriptTally, comment_path,
@@ -91,6 +93,16 @@ def usage():
                             mismatch.
         report-duplicate-sizes Report the total size of duplicate files.
         report-prefix-count Report the number of files that match a given prefix.
+        report-verify-status
+                            How much of the database was verified, and when:
+                            for each directory at --depth (default 1), or
+                            for --prefix, the rows, the bytes, the rows never
+                            verified, the oldest and newest match, and the
+                            open mismatches and unreadable files. Then each
+                            list of scan paths with its last complete walk and
+                            where an unfinished walk stopped, and the last
+                            --runs (default 10) runs of scan and verify-db.
+                            Reads only the database.
         remove-record       Remove the record for exactly the specified path.
                             With --regex, <path> is instead a regular expression
                             matched against the WHOLE path.
@@ -226,6 +238,7 @@ def usage():
         python main.py --db-path /path/to/db --min-size 1 --filter-from rules.txt report-duplicates > remove.sh
         python main.py report-duplicate-sizes --db-path /path/to/db
         python main.py report-prefix-count --db-path /path/to/db --prefix <prefix>
+        python main.py --db-path /path/to/db --depth 2 report-verify-status
         python main.py remove-record /path/to/file --db-path /path/to/db
         python main.py remove-record '/path/to/dir/.*' --regex --db-path /path/to/db
         python main.py compare-directories --dirA /path/to/dirA --dirB /path/to/dirB --min-size 1
@@ -355,6 +368,23 @@ def _parse_min_size(action, value):
         return None, (f"--min-size must be a whole number of bytes, 0 or more; "
                       f"got {value!r}")
     return int(value), None
+
+
+def _report_option_problem(args):
+    """An error message for --depth or --runs, or None (#124)."""
+    for flag, value in (('--depth', args.depth), ('--runs', args.runs)):
+        if value is None:
+            continue
+        if args.action != 'report-verify-status':
+            return f"{flag} applies only to report-verify-status"
+        if value < 1:
+            return f"{flag} must be 1 or more; got {value}"
+    return None
+
+
+def _ended_as(tally):
+    """How a run ended, for its record (#124)."""
+    return tally.stopped or 'complete'
 
 
 def _parse_max_runtime(action, value):
@@ -768,7 +798,7 @@ def main():
             'scan', 'check-file', 'scan-dir-report', 'report-duplicates',
             'audit-db', 'verify-db',
             'report-duplicate-sizes', 'report-prefix-count',
-            'report-files-for-prefix',
+            'report-files-for-prefix', 'report-verify-status',
             'remove-record', 'compare-directories', 'get-file-info',
             'scan-unique-files', 'help'
         ],
@@ -806,6 +836,14 @@ def main():
     parser.add_argument(
         '--prune-missing-dirs', action='store_true',
         help='audit-db only: also remove rows whose parent directory is missing'
+    )
+    parser.add_argument(
+        '--depth', type=int,
+        help='report-verify-status only: group by this many directory levels'
+    )
+    parser.add_argument(
+        '--runs', type=int,
+        help='report-verify-status only: how many recent runs to list'
     )
     parser.add_argument(
         '--max-runtime',
@@ -896,6 +934,12 @@ def main():
         usage()
         return 1
 
+    problem = _report_option_problem(args)
+    if problem:
+        print(f"Error: {problem}")
+        usage()
+        return 1
+
     max_runtime, problem = _parse_max_runtime(args.action, args.max_runtime)
     if problem:
         print(f"Error: {problem}")
@@ -946,8 +990,23 @@ def main():
         # asked for one scan, so one answer about whether it was complete.
         tally = ScanTally(min_size)
         control = RunControl(max_runtime)
-        with stop_on_signals(control):
-            _scan_with_checkpoint(paths, db_path, args.threads, tally, control)
+        started = int(time.time() * 1000)
+        run_id = start_run(db_path, 'scan', ','.join(paths), max_runtime,
+                           started)
+        try:
+            with stop_on_signals(control):
+                _scan_with_checkpoint(paths, db_path, args.threads, tally,
+                                      control)
+        except BaseException:
+            finish_run(db_path, run_id, int(time.time() * 1000), 'error', {})
+            raise
+        finish_run(db_path, run_id, int(time.time() * 1000), _ended_as(tally), {
+            'files_read': tally.hashed + tally.skipped,
+            'bytes_read': tally.bytes_hashed,
+            'hashed': tally.hashed, 'skipped': tally.skipped,
+            'failed': tally.failed,
+            'resume_after': tally.last_taken if tally.stopped else None,
+        })
         _print_scan_summary(tally)
         if tally.failed:
             return EXIT_INCOMPLETE
@@ -998,9 +1057,22 @@ def main():
              _origin('--max-runtime')),
         ])
         control = RunControl(max_runtime)
-        with stop_on_signals(control):
-            tally = verify_db(db_path, args.threads, args.prefix,
-                              control=control)
+        started = int(time.time() * 1000)
+        run_id = start_run(db_path, 'verify-db', args.prefix or '',
+                           max_runtime, started)
+        try:
+            with stop_on_signals(control):
+                tally = verify_db(db_path, args.threads, args.prefix,
+                                  control=control)
+        except BaseException:
+            finish_run(db_path, run_id, int(time.time() * 1000), 'error', {})
+            raise
+        finish_run(db_path, run_id, int(time.time() * 1000), _ended_as(tally), {
+            'files_read': tally.checked,
+            'bytes_read': bytes_verified_since(db_path, started, args.prefix),
+            'matched': tally.matched, 'mismatched': tally.mismatched,
+            'unreadable': tally.unreadable,
+        })
         _print_verify_summary(tally)
         # A mismatch outranks an unreadable file. Both are failures, but one
         # is a definite wrong answer already in the database and the other is
@@ -1015,6 +1087,10 @@ def main():
         report_duplicate_sizes(db_path)
     elif args.action == 'report-prefix-count':
         report_prefix_count(db_path, args.prefix)
+    elif args.action == 'report-verify-status':
+        for line in report_verify_status(db_path, args.prefix,
+                                         args.depth or 1, args.runs or 10):
+            print(line)
     elif args.action == 'remove-record':
         # Literal by default. The regex form is opt-in because this action's
         # argument looks like a path, and a path silently interpreted as a

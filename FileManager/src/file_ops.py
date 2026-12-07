@@ -107,6 +107,12 @@ class ScanTally:
         self.stop_description = None
         self.last_taken = None
         self.resumed_after = None
+        # #124: the bytes of the files hashed, for the run record.
+        self.bytes_hashed = 0
+
+    def record_bytes(self, size):
+        with self._lock:
+            self.bytes_hashed += size
 
     def note_stop(self, control):
         """Record that `control` stopped the scan, once."""
@@ -255,7 +261,14 @@ def scan(path, db_path, num_threads, tally=None, control=None,
 def _scan_one(file_path, db_path, tally):
     """Scan one path into `tally`: hashed, skipped, not regular, or failed."""
     try:
-        tally.record_outcome(process_file(file_path, db_path, tally.min_size))
+        outcome = process_file(file_path, db_path, tally.min_size)
+        tally.record_outcome(outcome)
+        if outcome == 'hashed':
+            # The size stored with the checksum, from the descriptor that
+            # was hashed (#97), for the run record (#124).
+            info = get_file_info(db_path, file_path)
+            if info:
+                tally.record_bytes(info[0] or 0)
     except NotARegularFile as e:
         tally.record_not_regular(e.path, e.kind)
     except Exception as e:

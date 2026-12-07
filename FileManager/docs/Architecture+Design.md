@@ -1752,3 +1752,51 @@ file it did not reach.
 
 **Related issues:** #123, #122, #119, #67
 
+---
+
+## Each run is recorded, and report-verify-status reads the records (#124)
+
+**Problem.** When the verify runs in slices over many nights (#119), the
+operator must be able to ask at any time how much of a database was verified
+in the last days, which directories are oldest, and whether last night's run
+used its budget or failed. The answers were in the log of each run, if the
+log survived.
+
+**Decision.** A `runs` table, and a report action that reads it with the
+verify state and the scan checkpoints.
+
+- A run of `scan` or `verify-db` writes its row when it starts and completes
+  it when it ends: the scope, the budget, how it ended (`complete`,
+  `time budget`, `signal` or `error`), the files and bytes read, the counts,
+  and where a stopped scan resumes. A row with no end is a run that did not
+  finish. An exception records `error` and is raised again.
+- The bytes of a verify run are the recorded sizes of the rows it verified,
+  read from the verify state after the run. The bytes of a scan run are the
+  sizes of the files it hashed.
+- `report-verify-status` groups the rows by their first `--depth`
+  directories, or takes `--prefix` as one group. For each group: rows, bytes,
+  rows never verified, open mismatches and unreadable files, and the oldest
+  and newest match. A failed verify is not a match, so its time is not the
+  oldest match. The total line adds up the groups, so it equals the files
+  table in scope, and a wrapper needs no SQL of its own to size a run.
+- It then lists each list of scan paths with its last complete walk and the
+  checkpoint of an unfinished walk, and the last `--runs` runs.
+- The report reads only the database. A database with none of the new tables
+  reports every row as never verified and no runs.
+
+**A name that is not valid UTF-8.** sqlite3 cannot bind such a name as text
+(#83). The scan checkpoint of #123 and the run record store a path as its
+bytes (`os.fsencode`) and decode it when read. Before this, a stopped scan
+whose last file had such a name failed when it saved its checkpoint. These
+columns are not `files.path`, so #83 is not changed.
+
+**What was ruled out.**
+
+- *Grouping by top-level directory only.* The ticket asked for it when no
+  prefix is given. On most machines every path is under one or two top-level
+  directories, so `--depth` (default 1) lets the operator group by disk.
+- *Writing the run record only at the end.* A run killed with SIGKILL would
+  leave no trace.
+
+**Related issues:** #124, #119, #121, #122, #123, #83
+

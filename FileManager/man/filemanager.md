@@ -18,8 +18,9 @@ filemanager [--version] [--help]
 filemanager action [path] [--db-path path] [--threads n] [--min-size bytes]
     [--prefix prefix] [--exclude-prefix list] [--min-duplicates n]
     [--keep-path-prefix list] [--filter rule] [--exclude pattern] [--include
-    pattern] [--filter-from file] [--max-runtime duration] [--removed-log file]
-    [--dirA path] [--dirB path] [--regex] [--dry-run] [--prune-missing-dirs]
+    pattern] [--filter-from file] [--max-runtime duration] [--depth n] [--runs n]
+    [--removed-log file] [--dirA path] [--dirB path] [--regex] [--dry-run]
+    [--prune-missing-dirs]
 ```
 
 ## DESCRIPTION
@@ -213,6 +214,19 @@ require *path*. The six actions that compare checksums, which are **scan**,
 
   Print how many recorded paths begin with *prefix*. Requires **--prefix**.
 
+- **report-verify-status**
+
+  How much of the database was verified, and when. For each directory at **--depth**
+  (default 1), or for **--prefix** as one group: the rows, the bytes, the rows never
+  verified, the open mismatches and unreadable files, and the oldest and newest match. A
+  total line follows, and it equals the rows and the bytes of the database in scope.
+  Then each list of scan paths, with the time of its last complete walk and, for an
+  unfinished walk, where it stopped. Then the last **--runs** (default 10) runs of
+  **scan** and **verify-db**. Every run of those two actions is recorded in the database
+  when it starts and when it ends: its scope, its budget, how it ended (complete, time
+  budget, signal or error), what it read, and where a stopped scan resumes. A run with
+  no end did not finish. Reads only the database.
+
 - **report-files-for-prefix** **--prefix** *prefix*
 
   Print every recorded path beginning with *prefix*. Requires **--prefix**. Accepted by
@@ -310,6 +324,12 @@ require *path*. The six actions that compare checksums, which are **scan**,
   **scan** and **verify-db** only: a time budget, as hours, minutes and seconds in that
   order, such as **5h**, **90m**, **1h30m** or **45s**. A bare number exits 1, and so
   does the option on any other action.
+
+- **--depth** *n*\
+  **--runs** *n*
+
+  **report-verify-status** only: group the rows by their first *n* directories, and list
+  the last *n* runs. A value below 1, or either option on another action, exits 1.
 
 - **--removed-log** *file*
 
