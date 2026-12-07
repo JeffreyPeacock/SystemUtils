@@ -172,14 +172,18 @@ require *path*. The six actions that compare checksums, which are **scan**,
 
   Rehash recorded files and compare each against the **stored** checksum, reporting
   every mismatch with both values. **The only action that can detect silent
-  corruption,** for the reason given under **The skip check** above. **Never writes to
-  the database:** a verify that repaired the baseline on a mismatch would destroy the
-  only evidence of corruption and would pass on its second run. Three outcomes, never
-  two — matched, mismatched, could not read — and an unreadable file is **not** a pass.
-  A recorded path that is not a regular file is not opened, and is reported as
-  unreadable; **audit-db** removes such rows. Scope a long run with **--prefix**;
-  verifying millions of recorded files takes hours. **Exits 4 on a mismatch, 3 on an
-  unreadable file,** and 4 wins when both occur.
+  corruption,** for the reason given under **The skip check** above. **Never writes a
+  recorded checksum, size or time:** a verify that repaired the baseline on a mismatch
+  would destroy the only evidence of corruption and would pass on its second run. The
+  one thing it writes is the verify state, in a table of its own: for each row it read,
+  the time and the outcome. A **scan** or **audit-db** that rewrites a row clears the
+  row's state, because its new checksum was never verified, and an action that removes a
+  row removes its state. A database that was never verified has no such table until the
+  first **verify-db**. Three outcomes, never two — matched, mismatched, could not read —
+  and an unreadable file is **not** a pass. A recorded path that is not a regular file
+  is not opened, and is reported as unreadable; **audit-db** removes such rows. Scope a
+  long run with **--prefix**; verifying millions of recorded files takes hours. **Exits
+  4 on a mismatch, 3 on an unreadable file,** and 4 wins when both occur.
 
 - **report-duplicate-sizes**
 

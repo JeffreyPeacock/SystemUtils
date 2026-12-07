@@ -306,9 +306,19 @@ checksum, reporting every mismatch with both values.
 for the reason given under
 .B The skip check
 above.
-.B Never writes to the database:
+.B Never writes a recorded checksum, size or time:
 a verify that repaired the baseline on a mismatch would destroy the only
 evidence of corruption and would pass on its second run.
+The one thing it writes is the verify state, in a table of its own: for each
+row it read, the time and the outcome.
+A
+.B scan
+or
+.B audit\-db
+that rewrites a row clears the row's state, because its new checksum was never
+verified, and an action that removes a row removes its state.
+A database that was never verified has no such table until the first
+.BR verify\-db .
 Three outcomes, never two \(em matched, mismatched, could not read \(em and an
 unreadable file is
 .B not

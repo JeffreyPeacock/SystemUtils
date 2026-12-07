@@ -143,6 +143,7 @@ def test_the_pool_never_holds_more_than_its_bound(empty_db, monkeypatch):
         tally.record_match()
         with lock:
             finished += 1
+        return 'matched'
 
     def tracking_submit(self, fn, *args, **kwargs):
         nonlocal submitted, worst

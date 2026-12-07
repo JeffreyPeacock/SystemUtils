@@ -71,7 +71,7 @@ python src/main.py --db-path /path/to/db.db report-prefix-count --prefix /mnt/x
 python src/main.py --threads 8 --db-path /path/to/db.db audit-db \
     --exclude-prefix /mnt/offline
 
-# Re-verify the CONTENTS against the stored checksums. Read-only; exits 4 on a
+# Re-verify the CONTENTS against the stored checksums. Writes only its own state; exits 4 on a
 # mismatch. The only action that detects corruption.
 python src/main.py --threads 8 --db-path /path/to/db.db verify-db
 python src/main.py --db-path /path/to/db.db verify-db --prefix /mnt/backup
@@ -91,7 +91,7 @@ python src/main.py help    # every action and option
 | `report-prefix-count` | Count recorded files under a path prefix |
 | `report-files-for-prefix` | List recorded files under a path prefix |
 | `audit-db` | Re-check every recorded path; drop rows for files that are gone, rehash those that changed |
-| `verify-db` | Rehash recorded files and compare against the **stored** checksum; the only action that detects corruption. Never writes |
+| `verify-db` | Rehash recorded files and compare against the **stored** checksum; the only action that detects corruption. Never writes the baseline; records the time and outcome of each row in its own `verify_state` table (#121) |
 | `remove-record` | Delete database rows whose path matches a regex |
 | `compare-directories` | Hash two trees in full and report what is unique to each |
 | `get-file-info` | Print the stored size, mtime, and checksum for one path |

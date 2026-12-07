@@ -290,6 +290,119 @@ def iter_recorded_checksums(db_path, prefix=None, page_size=VERIFY_PAGE_SIZE):
         after = page[-1][0]
 
 
+# The outcomes `verify-db` records for a row (#121). Only VERIFY_MATCHED counts
+# as verified: a mismatch or an unreadable file stays first in line (#122).
+VERIFY_MATCHED = 'matched'
+VERIFY_MISMATCHED = 'mismatched'
+VERIFY_UNREADABLE = 'unreadable'
+VERIFY_OUTCOMES = (VERIFY_MATCHED, VERIFY_MISMATCHED, VERIFY_UNREADABLE)
+
+# The verify state is a table of its own, written only by `verify-db` (#121).
+# The `files` table is the baseline that a verify tests, and a verify never
+# writes it: a verify that repaired a stored checksum would destroy the
+# evidence and pass on its second run (#50).
+#
+# The triggers keep the state true when another action changes `files`. A row
+# that `scan` or `audit-db` rewrites has a new checksum that was never
+# verified, and a row that any action removes has nothing left to verify. The
+# triggers are in the schema, so every writer obeys them, including the ones
+# written later. A database whose `verify_state` table does not exist yet has
+# no state to clear, and `verify-db` creates the table and the triggers
+# together before its first write.
+VERIFY_STATE_SCHEMA = (
+    f"""
+    CREATE TABLE IF NOT EXISTS verify_state (
+        path TEXT PRIMARY KEY,
+        last_verified INTEGER NOT NULL,
+        last_result TEXT NOT NULL CHECK (last_result IN
+            ({", ".join(repr(o) for o in VERIFY_OUTCOMES)}))
+    )
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS verify_state_on_delete AFTER DELETE ON files
+    BEGIN
+        DELETE FROM verify_state WHERE path = OLD.path;
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS verify_state_on_change
+    AFTER UPDATE OF md5sum, size, last_modified, path ON files
+    BEGIN
+        DELETE FROM verify_state WHERE path = OLD.path OR path = NEW.path;
+    END
+    """,
+)
+
+
+def ensure_verify_state(db_path):
+    """Create the verify state table and its triggers if they are missing.
+
+    Called by `verify-db` before it writes, and not by `initialize_db`: every
+    action runs `initialize_db`, and a report run on a database that its user
+    can read but not write must still work. A database with no state table
+    reads as "no row was ever verified" (#121).
+    """
+    def work(conn):
+        for statement in VERIFY_STATE_SCHEMA:
+            conn.execute(statement)
+    with_connection(db_path, work, commit=True,
+                    description="create the verify state table")
+
+
+def record_verify_results(db_path, results):
+    """Record the outcome of each verified row, in one transaction (#121).
+
+    Args:
+        db_path (str): The path to the database file.
+        results: (path, the checksum that was verified, outcome, time in ms
+            since the epoch) tuples.
+
+    A row is written only if `files` still holds that path with that checksum.
+    A scan that rehashed the file while it was being verified has already
+    cleared the state through the trigger, and the verify must not record a
+    pass for a checksum it did not read. A row removed in the meantime gets no
+    state either.
+
+    The baseline columns of `files` are not written here.
+    """
+    rows = [(path, when, outcome, path, md5)
+            for path, md5, outcome, when in results if path is not None]
+    if not rows:
+        return
+
+    def work(conn):
+        conn.executemany(
+            """
+            INSERT INTO verify_state (path, last_verified, last_result)
+            SELECT ?, ?, ?
+            WHERE EXISTS (SELECT 1 FROM files WHERE path = ? AND md5sum IS ?)
+            ON CONFLICT(path) DO UPDATE SET
+                last_verified = excluded.last_verified,
+                last_result = excluded.last_result
+            """,
+            rows,
+        )
+    with_connection(db_path, work, commit=True,
+                    description=f"record {len(rows)} verify result(s)")
+
+
+def verify_state_of(db_path, path):
+    """(last_verified, last_result) for `path`, or None when it has none.
+
+    None also when the database has no state table yet.
+    """
+    def work(conn):
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'verify_state'").fetchone()
+        if not exists:
+            return None
+        return conn.execute(
+            "SELECT last_verified, last_result FROM verify_state "
+            "WHERE path = ?", (path,)).fetchone()
+    return with_connection(db_path, work, description="read verify state")
+
+
 def store_file_info(db_path, path, hashed):
     """
     Store or update the information of a file in the database.

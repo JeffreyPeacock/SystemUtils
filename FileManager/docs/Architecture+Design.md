@@ -1609,3 +1609,48 @@ rule on 500 random paths.
   result, and no test could fail without it. It was removed.
 
 **Related issues:** #108, #109, #87, #90, #110
+
+---
+
+## verify-db records its state in a table of its own (#121)
+
+**Problem.** A verify that runs in slices over many nights (#119) must know
+which rows were verified and when. FileManager recorded no verify time, so a
+run could not continue where the last one stopped. But `verify-db` must never
+write the baseline: a verify that repaired a stored checksum on a mismatch
+would destroy the evidence and pass on its second run (#50).
+
+**Decision.** A separate table, `verify_state(path, last_verified,
+last_result)`, written only by `verify-db`. The ticket left the choice between
+this and a column on `files` to the developer. The table keeps `files`
+unwritten by a verify, and a test can state that as "the rows of `files` are
+the same before and after".
+
+- `last_verified` is milliseconds since the epoch, and `last_result` is
+  `matched`, `mismatched` or `unreadable`. Only `matched` counts as verified.
+- Two triggers on `files` keep the state true: an update of `md5sum`, `size`,
+  `last_modified` or `path` clears the row's state, and a delete removes it.
+  They are in the schema, so every writer obeys them, including `scan`,
+  `audit-db`, `remove-record` and the removal log, and any writer added later.
+- A result is written only if `files` still holds the path with the checksum
+  that was verified (`WHERE EXISTS ... md5sum IS ?`). A scan that rehashed
+  the file during the verify has already cleared the state, and the verify
+  must not record a pass for a checksum it did not read.
+- The results are written in batches of 1,000, in one transaction each. One
+  commit per file costs about 9 ms (#98). The results of the files that
+  finished are written when the run fails.
+- `verify-db` creates the table and its triggers before its first write, and
+  `initialize_db` does not. Every action runs `initialize_db`, and a report on
+  a database that its user can read but not write must still run. A database
+  with no state table reads as "no row was ever verified".
+
+**What was ruled out.**
+
+- *A column on `files`.* The ticket offered it. A verify would then write the
+  baseline table, and a test of "the baseline did not change" must list the
+  columns instead of comparing the rows.
+- *Clearing the state in `store_file_info` and each removal function.* Five
+  functions would need the same line, and a sixth would forget it.
+
+**Related issues:** #121, #119, #50, #98
+
