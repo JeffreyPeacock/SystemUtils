@@ -3,7 +3,7 @@
 The SystemUtils project board (#14) on GitHub holds the authoritative detail; this doc is the
 at-a-glance ordering view the board doesn't give cleanly.
 
-**Snapshot:** 2026-12-07 12:57 MST · 14 open · 11 Backlog, 3 Ready
+**Snapshot:** 2026-12-07 13:14 MST · 13 open · 11 Backlog, 2 Ready
 
 |  Pri   |  #  |  Status |    Area   | Title | Note |
 |:------:|:---:|:-------:|:---------:|-------|------|
@@ -17,7 +17,6 @@ at-a-glance ordering view the board doesn't give cleanly.
 | **p3** | 114 | Backlog | Reporting | Copy-name rule: a year in parentheses is not a copy<br>number | `<stem> (2012).mp4` is treated as a copy of<br>`&lt;stem&gt;.mp4` today and removed, although it<br>has more information. 582 such names in one real<br>database. |
 | **p3** | 119 | Backlog |     —     | Epic: verify-db and scan in time-boxed runs that<br>track their own progress | |
 | **p3** | 120 | Backlog |  Database | verify-db: take several prefixes in one run, from<br>the command line or a file | |
-| **p3** | 122 |  Ready  |  Scanning | verify-db: stop cleanly at a time budget, and<br>continue from the oldest rows on the next run | |
 | **p3** | 123 |  Ready  |  Scanning | scan: stop cleanly at a time budget, and continue<br>the walk on the next run | |
 | **p4** |  53 | Backlog |    GUI    | New utility: a GUI duplicate browser and editor,<br>separate from the CLI scanner | Carries the decision from #11 — the requirements<br>gap was resolved by making the GUI its own<br>application rather than revising the requirement.<br>Carries the defect from #3 as well: the old GUI<br>wrote `PY_VAR3` , the checkbox object, not a path,<br>so its `rm_commands.txt` was never runnable. Build<br>the path logic outside the widget tree this time.<br>Still needs a name and its own `component:` label. |
 | **p4** | 124 |  Ready  | Reporting | Record each verify and scan run, and report how<br>much of a database was verified and when | |
@@ -26,7 +25,7 @@ at-a-glance ordering view the board doesn't give cleanly.
 
 | Priority | p1 | p2 | p3 | p4 | p5 | — | Total |
 |----------|---:|---:|---:|---:|---:|--:|------:|
-| Open | 0 | 1 | 11 | 2 | 0 | 0 | 14 |
+| Open | 0 | 1 | 10 | 2 | 0 | 0 | 13 |
 
 &nbsp;
 
