@@ -18,8 +18,8 @@ filemanager [--version] [--help]
 filemanager action [path] [--db-path path] [--threads n] [--min-size bytes]
     [--prefix prefix] [--exclude-prefix list] [--min-duplicates n]
     [--keep-path-prefix list] [--filter rule] [--exclude pattern] [--include
-    pattern] [--filter-from file] [--removed-log file] [--dirA path] [--dirB path]
-    [--regex] [--dry-run] [--prune-missing-dirs]
+    pattern] [--filter-from file] [--max-runtime duration] [--removed-log file]
+    [--dirA path] [--dirB path] [--regex] [--dry-run] [--prune-missing-dirs]
 ```
 
 ## DESCRIPTION
@@ -182,8 +182,17 @@ require *path*. The six actions that compare checksums, which are **scan**,
   first **verify-db**. Three outcomes, never two — matched, mismatched, could not read —
   and an unreadable file is **not** a pass. A recorded path that is not a regular file
   is not opened, and is reported as unreadable; **audit-db** removes such rows. Scope a
-  long run with **--prefix**; verifying millions of recorded files takes hours. **Exits
-  4 on a mismatch, 3 on an unreadable file,** and 4 wins when both occur.
+  long run with **--prefix**; verifying millions of recorded files takes hours.
+
+  The rows are read oldest work first: rows whose last verify did not match, oldest
+  first; then rows never verified, by path; then the oldest matches. A run reads each
+  row at most once. So repeated runs with **--max-runtime** cover every row in scope,
+  and no state is kept outside the database. When the budget ends, or on SIGTERM or
+  SIGINT, the run takes no new file, finishes the files it is reading, records them and
+  exits 6. A second signal acts as it did before the run. The summary gives the number
+  of rows in scope that have no match recorded since the run started. **Exits 4 on a
+  mismatch, 3 on an unreadable file, 6 on a stop,** and 4 wins over 3, which wins over
+  6.
 
 - **report-duplicate-sizes**
 
@@ -284,6 +293,12 @@ require *path*. The six actions that compare checksums, which are **scan**,
   **report-duplicates** only: report a checksum only when at least *n* files hold it.
   **Default: 2**. **It counts copies, not copies beyond the first** — 2 means a file and
   at least one other like it, so **--min-duplicates 3** returns groups of three.
+
+- **--max-runtime** *duration*
+
+  **verify-db** only: a time budget, as hours, minutes and seconds in that order, such
+  as **5h**, **90m**, **1h30m** or **45s**. A bare number exits 1, and so does the
+  option on any other action.
 
 - **--removed-log** *file*
 
@@ -388,6 +403,13 @@ An invalid invocation exits non-zero, so a caller under `set -e` stops.
   not exist, is not a directory, cannot be written when the database file has to be
   created, or cannot be checked at all (#69). **Nothing was read or recorded.** The
   message names the directory. Not 1: the argument was well formed.
+
+- **6**
+
+  **verify-db** stopped before it read its whole scope: its **--max-runtime** ended, or
+  SIGTERM or SIGINT stopped it. Every file it read is recorded, and the next run
+  continues with the oldest work. Not 0, because a partial run is not a pass, and not 3,
+  because every file it took was read. 4 and 3 win over 6.
 
 ## OUTPUT
 

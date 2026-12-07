@@ -75,6 +75,8 @@ python src/main.py --threads 8 --db-path /path/to/db.db audit-db \
 # mismatch. The only action that detects corruption.
 python src/main.py --threads 8 --db-path /path/to/db.db verify-db
 python src/main.py --db-path /path/to/db.db verify-db --prefix /mnt/backup
+# A slice of a long verify: oldest work first, stop after 5 h, exit 6 if stopped
+python src/main.py --db-path /path/to/db.db --prefix /mnt/backup --max-runtime 5h verify-db
 
 python src/main.py help    # every action and option
 ```
@@ -156,6 +158,7 @@ $ mv $'/data/dir\x82' /data/dir-renamed
 | 3 | it completed but **could not read part of the tree** |
 | 4 | `verify-db` found a file whose contents no longer match its stored checksum |
 | 5 | the database's directory is missing, is not a directory, cannot be written to create the database, or cannot be checked. Nothing was read or recorded |
+| 6 | `verify-db` stopped before it read its whole scope, at `--max-runtime` or on SIGTERM or SIGINT; the next run continues with the oldest work (#122) |
 
 **The database's directory is never created for you.** Where the index lives is
 an operational decision, so `mkdir -p /var/lib/filemanager` comes first. A run

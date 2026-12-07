@@ -35,6 +35,7 @@ filemanager \- index files by MD5 checksum and report duplicates across filesyst
 .OP \-\-exclude pattern
 .OP \-\-include pattern
 .OP \-\-filter\-from file
+.OP \-\-max\-runtime duration
 .OP \-\-removed\-log file
 .OP \-\-dirA path
 .OP \-\-dirB path
@@ -330,8 +331,20 @@ removes such rows.
 Scope a long run with
 .BR \-\-prefix ;
 verifying millions of recorded files takes hours.
-.B Exits 4 on a mismatch, 3 on an unreadable file,
-and 4 wins when both occur.
+.IP
+The rows are read oldest work first: rows whose last verify did not match,
+oldest first; then rows never verified, by path; then the oldest matches.
+A run reads each row at most once.
+So repeated runs with
+.B \-\-max\-runtime
+cover every row in scope, and no state is kept outside the database.
+When the budget ends, or on SIGTERM or SIGINT, the run takes no new file,
+finishes the files it is reading, records them and exits 6.
+A second signal acts as it did before the run.
+The summary gives the number of rows in scope that have no match recorded
+since the run started.
+.B Exits 4 on a mismatch, 3 on an unreadable file, 6 on a stop,
+and 4 wins over 3, which wins over 6.
 .TP
 .B report\-duplicate\-sizes
 Print the total size occupied by duplicate files.
@@ -496,6 +509,16 @@ files hold it.
 .B \-\-min\-duplicates 3
 returns groups of three.
 .TP
+.BI \-\-max\-runtime " duration"
+.B verify\-db
+only: a time budget, as hours, minutes and seconds in that order, such as
+.BR 5h ,
+.BR 90m ,
+.B 1h30m
+or
+.BR 45s .
+A bare number exits 1, and so does the option on any other action.
+.TP
 .BI \-\-removed\-log " file"
 .B audit\-db
 only: read the output of a removal script from
@@ -648,6 +671,17 @@ file has to be created, or cannot be checked at all (#69).
 .B Nothing was read or recorded.
 The message names the directory.
 Not 1: the argument was well formed.
+.TP
+.B 6
+.B verify\-db
+stopped before it read its whole scope: its
+.B \-\-max\-runtime
+ended, or SIGTERM or SIGINT stopped it.
+Every file it read is recorded, and the next run continues with the oldest
+work.
+Not 0, because a partial run is not a pass, and not 3, because every file
+it took was read.
+4 and 3 win over 6.
 .
 .SH OUTPUT
 .B The split between the two streams is a contract, not a convention.

@@ -39,6 +39,9 @@ from src.removal import (
     filtered_groups, group_lines, script_closing, script_preamble,
 )
 from src.removed_log import audit_removed_log
+from src.run_control import (
+    RunControl, format_duration, parse_duration, stop_on_signals,
+)
 from src.utils import display_path, report_settings
 from src.version import NAME, TIME_FORMAT, describe, one_line
 
@@ -113,6 +116,11 @@ def usage():
                             directory, cannot be written to create the
                             database, or cannot be checked. Nothing was read
                             or recorded. The message names the directory.
+        6                   verify-db stopped before it read its whole scope:
+                            its --max-runtime ended, or SIGTERM or SIGINT
+                            stopped it. What it read is recorded, and the next
+                            run continues with the oldest work. 4 and 3 win
+                            over 6.
 
     Options:
         --version           Print the commit this code was built from, the
@@ -156,6 +164,13 @@ def usage():
                             audit-db only: also remove rows whose parent directory
                             is gone. Off by default, because that is what an
                             unmounted volume looks like.
+        --max-runtime       verify-db only: a time budget such as 5h, 90m,
+                            1h30m or 45s. When it ends, the run takes no new
+                            file, finishes the files it is reading, records
+                            them and exits 6. Rows are read oldest work first:
+                            rows whose last verify failed, then rows never
+                            verified, then the oldest match. SIGTERM and SIGINT
+                            stop a verify the same way, with or without it.
         --removed-log       audit-db only: read the output of a removal script
                             (the `removed '<path>'` lines of rm -v) from this
                             file, or from stdin for `-`. For each path that is
@@ -199,6 +214,7 @@ def usage():
         python main.py audit-db --db-path /path/to/db --threads 4 --dry-run
         python main.py verify-db --db-path /path/to/db --threads 8
         python main.py verify-db --db-path /path/to/db --prefix /mnt/backup
+        python main.py --db-path /path/to/db --prefix /mnt/backup --max-runtime 5h verify-db
         python main.py audit-db --db-path /path/to/db --threads 4 --exclude-prefix /exclude/path1,/exclude/path2
         bash remove.sh | python main.py audit-db --db-path /path/to/db --removed-log -
         python main.py report-duplicates --db-path /path/to/db --min-size 1 --keep-path-prefix /mnt/organized > remove.sh
@@ -296,6 +312,15 @@ EXIT_MISMATCH = 4
 # uncaught exception -- the code never chose it.
 EXIT_ENVIRONMENT = 5
 
+# A run that stopped before it read its whole scope, at its --max-runtime or on
+# SIGTERM or SIGINT (#122). Not 0: a partial run is not a pass. Not 3: 3 means
+# a file could not be read, and here every file that was taken was read.
+# A mismatch (4) and an unreadable file (3) win over it.
+EXIT_PARTIAL = 6
+
+# The actions that take --max-runtime (#122).
+MAX_RUNTIME_ACTIONS = ('verify-db',)
+
 # The actions that compare checksums, and so treat every empty file as a copy
 # of every other one (#104, #105, #106). Each requires --min-size, with no
 # default, so that each run states its choice; every other action refuses it,
@@ -325,6 +350,24 @@ def _parse_min_size(action, value):
         return None, (f"--min-size must be a whole number of bytes, 0 or more; "
                       f"got {value!r}")
     return int(value), None
+
+
+def _parse_max_runtime(action, value):
+    """The --max-runtime value in seconds, or an error message (#122).
+
+    Returns:
+        tuple: (seconds, None) or (None, message). seconds is None when the
+            option was not given.
+    """
+    if value is None:
+        return None, None
+    if action not in MAX_RUNTIME_ACTIONS:
+        return None, (f"--max-runtime does not apply to {action}; it applies "
+                      f"to {', '.join(MAX_RUNTIME_ACTIONS)}")
+    try:
+        return parse_duration(value), None
+    except ValueError as exc:
+        return None, f"--max-runtime: {exc}"
 
 
 def _parse_keep_prefixes(values):
@@ -730,6 +773,10 @@ def main():
         help='audit-db only: also remove rows whose parent directory is missing'
     )
     parser.add_argument(
+        '--max-runtime',
+        help='verify-db only: stop after this long, such as 5h or 90m'
+    )
+    parser.add_argument(
         '--removed-log',
         help="audit-db only: the output of a removal script, or - for stdin"
     )
@@ -809,6 +856,12 @@ def main():
         return 1
 
     min_size, problem = _parse_min_size(args.action, args.min_size)
+    if problem:
+        print(f"Error: {problem}")
+        usage()
+        return 1
+
+    max_runtime, problem = _parse_max_runtime(args.action, args.max_runtime)
     if problem:
         print(f"Error: {problem}")
         usage()
@@ -902,16 +955,24 @@ def main():
             ('threads', args.threads, _origin('--threads')),
             ('prefix', args.prefix or '(every recorded path)',
              _origin('--prefix')),
+            ('max_runtime', format_duration(max_runtime)
+             if max_runtime is not None else '(none)',
+             _origin('--max-runtime')),
         ])
-        tally = verify_db(db_path, args.threads, args.prefix)
+        control = RunControl(max_runtime)
+        with stop_on_signals(control):
+            tally = verify_db(db_path, args.threads, args.prefix,
+                              control=control)
         _print_verify_summary(tally)
         # A mismatch outranks an unreadable file. Both are failures, but one
         # is a definite wrong answer already in the database and the other is
-        # a gap still to be checked.
+        # a gap still to be checked. Both outrank a stop (#122).
         if tally.mismatched:
             return EXIT_MISMATCH
         if tally.unreadable:
             return EXIT_INCOMPLETE
+        if tally.stopped:
+            return EXIT_PARTIAL
     elif args.action == 'report-duplicate-sizes':
         report_duplicate_sizes(db_path)
     elif args.action == 'report-prefix-count':

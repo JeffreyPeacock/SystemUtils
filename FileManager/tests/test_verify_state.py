@@ -221,15 +221,15 @@ def test_a_full_batch_is_written_before_the_run_ends(scanned, monkeypatch):
 def test_the_finished_results_are_written_when_the_run_fails(scanned,
                                                              monkeypatch):
     tree, db_path = scanned
-    real = file_ops.iter_recorded_checksums
+    real = file_ops.iter_verify_order
 
-    def two_then_fail(db, prefix=None):
-        rows = real(db, prefix)
+    def two_then_fail(db, before_ms, prefix=None):
+        rows = real(db, before_ms, prefix)
         yield next(rows)
         yield next(rows)
         raise RuntimeError("the read stopped")
 
-    monkeypatch.setattr(file_ops, "iter_recorded_checksums", two_then_fail)
+    monkeypatch.setattr(file_ops, "iter_verify_order", two_then_fail)
     with pytest.raises(RuntimeError):
         verify_db(db_path, 1)
     assert len(_rows(db_path, "SELECT path FROM verify_state")) == 2

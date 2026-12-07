@@ -364,7 +364,7 @@ def test_the_run_records_its_configuration(scanned):
     _, db_path = scanned
     result = run_cli(db_path, "verify-db")
     assert "verify-db settings:" in result.stdout
-    assert "prefix  = (every recorded path)  (default)" in result.stdout
+    assert "prefix      = (every recorded path)  (default)" in result.stdout
 
 
 # --- the same arm in-process, for coverage --------------------------------
@@ -426,7 +426,7 @@ def test_in_process_a_prefix_scopes_the_run(scanned, monkeypatch, capsys):
 
     assert code == 0, out
     assert "checked 1" in out
-    assert f"prefix  = {tree / 'a'}  (set)" in out
+    assert f"prefix      = {tree / 'a'}  (set)" in out
 
 
 def test_in_process_the_header_and_the_settings_are_both_printed(

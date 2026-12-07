@@ -10,8 +10,8 @@ from queue import Queue
 
 from src.db import (
     store_file_info, check_for_duplicates, get_file_info,
-    count_paths_with_prefix, ensure_verify_state, iter_recorded_checksums,
-    record_verify_results,
+    count_not_verified_since, count_paths_with_prefix, ensure_verify_state,
+    iter_verify_order, record_verify_results,
 )
 # The module, not the name: tests/test_removal_function_names.py requires that
 # no removal function is reachable as an attribute of this module (#7).
@@ -412,6 +412,12 @@ class VerifyTally:
         self.unreadable = 0
         self.mismatches = []
         self.failures = []
+        # #122: why the run stopped early (a run_control STOP_* value) and the
+        # words for it, or None for a run that read its whole scope.
+        self.stopped = None
+        self.stop_description = None
+        # #122: rows in scope with no match recorded since the run started.
+        self.remaining = None
 
     def record_match(self):
         with self._lock:
@@ -433,11 +439,16 @@ class VerifyTally:
 
     def summary_lines(self):
         """The report, for stdout. Mismatches first: they are the finding."""
+        state = (f"verify {self.stop_description}" if self.stopped
+                 else "verify complete")
         lines = [
-            f"verify complete: checked {self.checked}, "
+            f"{state}: checked {self.checked}, "
             f"{self.matched} matched, {self.mismatched} MISMATCHED, "
             f"{self.unreadable} unreadable"
         ]
+        if self.remaining is not None:
+            lines.append(f"{self.remaining} row(s) in scope have no match "
+                         f"recorded since this run started")
         if self.mismatches:
             lines.append(f"MISMATCHED ({self.mismatched}):")
             for path, stored, actual in self.mismatches[:MAX_FAILURES_LISTED]:
@@ -495,7 +506,7 @@ def verify_one_recording(path, stored_md5, tally):
     return 'mismatched'
 
 
-def verify_db(db_path, num_threads=4, prefix=None, tally=None):
+def verify_db(db_path, num_threads=4, prefix=None, tally=None, control=None):
     """Rehash recorded files and compare against the stored checksums (#50).
 
     Read-only with respect to the baseline. No row of `files` is updated,
@@ -515,6 +526,14 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None):
             Verifying everything takes hours at the sizes this is used on, so
             scoping is how a run is made to fit (#50).
         tally (VerifyTally, optional): Accumulate into an existing tally.
+        control (RunControl, optional): Asked before each new file whether
+            the run must stop (#122). On a stop, the files not yet started
+            are cancelled, the files being read are finished and recorded,
+            and `tally.stopped` says why.
+
+    The rows are read oldest work first (#122): failed rows, then rows never
+    verified, then the oldest match (`db.iter_verify_order`). Repeated runs
+    with a time budget therefore cover every row in scope.
 
     Returns:
         VerifyTally: the counts and the findings.
@@ -531,6 +550,7 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None):
     )
 
     ensure_verify_state(db_path)
+    started_ms = int(time.time() * 1000)
     in_flight = {}
     pending = []
 
@@ -543,6 +563,9 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None):
         done, _ = wait(in_flight, return_when=return_when)
         for future in done:
             path, stored = in_flight.pop(future)
+            if future.cancelled():
+                # Never started: not read, so not a result of any kind.
+                continue
             try:
                 outcome = future.result()
             except Exception as e:
@@ -558,9 +581,16 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None):
     limit = max(1, num_threads) * VERIFY_IN_FLIGHT_PER_WORKER
     try:
         with ThreadPoolExecutor(max_workers=num_threads) as executor:
-            for path, stored in iter_recorded_checksums(db_path, prefix):
+            for path, stored in iter_verify_order(db_path, started_ms, prefix):
                 if len(in_flight) >= limit:
                     collect(FIRST_COMPLETED)
+                if control is not None and control.reason:
+                    tally.stopped = control.reason
+                    tally.stop_description = control.describe()
+                    logging.info(f"VERIFY {tally.stop_description}")
+                    for future in in_flight:
+                        future.cancel()
+                    break
                 in_flight[executor.submit(verify_one_recording, path, stored,
                                           tally)] = (path, stored)
             collect(ALL_COMPLETED)
@@ -571,4 +601,5 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None):
             collect(ALL_COMPLETED)
         flush()
 
+    tally.remaining = count_not_verified_since(db_path, started_ms, prefix)
     return tally
