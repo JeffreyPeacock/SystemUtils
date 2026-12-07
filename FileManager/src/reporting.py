@@ -1,3 +1,4 @@
+import datetime
 import logging
 import os
 import threading
@@ -8,6 +9,12 @@ from queue import Queue
 # src/db.py, which owns the schema, the connection and the lock-retry loop
 # (#10). tests/test_db_owns_the_connection.py pins that.
 from src.db import (
+    VERIFY_MATCHED,
+    VERIFY_MISMATCHED,
+    VERIFY_UNREADABLE,
+    iter_verify_status,
+    recent_runs,
+    scan_walks,
     check_for_duplicates,
     count_duplicates_per_path,
     count_paths_with_prefix,
@@ -21,7 +28,8 @@ from src.file_ops import (
 )
 from src.regular_files import NotARegularFile, SkippedEntries, walk_regular_files
 from src.md5sum import compute_md5
-from src.utils import get_files_with_md5
+from src.utils import display_path, get_files_with_md5
+from src.version import TIME_FORMAT
 
 def scan_dir_report(path, db_path, num_threads, min_size=0):
     """
@@ -228,3 +236,135 @@ def report_files_for_prefix(db_path, prefix):
 
 def report_duplicates_for_prefix(db_path, prefix):
     return find_duplicates_under_prefix(db_path, prefix)
+
+
+# -- report-verify-status (#124) ------------------------------------------------
+
+
+def _when(ms):
+    """A time in ms since the epoch, in local time with its zone, or 'never'."""
+    if ms is None:
+        return "never"
+    return (datetime.datetime.fromtimestamp(ms / 1000).astimezone()
+            .strftime(TIME_FORMAT))
+
+
+def group_of(path, depth):
+    """The directory of `path` that the report groups it under: its first
+    `depth` directory components, or its own directory when it has fewer."""
+    if path is None:
+        return "(no path)"
+    parts = path.split('/')
+    directory = parts[:-1]
+    if path.startswith('/'):
+        kept = directory[:depth + 1]
+        return '/'.join(kept) or '/'
+    return '/'.join(directory[:depth]) or '.'
+
+
+class _Group:
+    """The counts of one group of rows."""
+
+    def __init__(self):
+        self.rows = 0
+        self.bytes = 0
+        self.never = 0
+        self.mismatched = 0
+        self.unreadable = 0
+        self.oldest = None
+        self.newest = None
+
+    def add(self, size, when, result):
+        self.rows += 1
+        self.bytes += size or 0
+        if result is None:
+            self.never += 1
+        elif result == VERIFY_MISMATCHED:
+            self.mismatched += 1
+        elif result == VERIFY_UNREADABLE:
+            self.unreadable += 1
+        if result == VERIFY_MATCHED:
+            self.oldest = when if self.oldest is None else min(self.oldest,
+                                                               when)
+            self.newest = when if self.newest is None else max(self.newest,
+                                                               when)
+
+    def merge(self, other):
+        for name in ('rows', 'bytes', 'never', 'mismatched', 'unreadable'):
+            setattr(self, name, getattr(self, name) + getattr(other, name))
+        for when in (other.oldest, other.newest):
+            if when is not None:
+                self.oldest = when if self.oldest is None else min(
+                    self.oldest, when)
+                self.newest = when if self.newest is None else max(
+                    self.newest, when)
+
+    def line(self, name):
+        return (f"  {name}: {self.rows} rows, {self.bytes} bytes, "
+                f"{self.never} never verified, {self.mismatched} mismatched, "
+                f"{self.unreadable} unreadable; oldest match "
+                f"{_when(self.oldest)}, newest match {_when(self.newest)}")
+
+
+def _run_line(run):
+    counts = ', '.join(
+        f"{name.replace('_', ' ')} {run[name]}" for name in
+        ('files_read', 'bytes_read', 'matched', 'mismatched', 'unreadable',
+         'hashed', 'skipped', 'failed') if run[name] is not None)
+    budget = (f", budget {run['budget']}s" if run['budget'] is not None
+              else "")
+    ended = run['ended_as'] or "did not finish"
+    scope = display_path(run['scope']) if run['scope'] else "(every row)"
+    line = (f"  #{run['id']} {run['action']} {scope}: started "
+            f"{_when(run['started'])}, ended {_when(run['ended'])} "
+            f"({ended}{budget})")
+    if counts:
+        line += f"; {counts}"
+    if run['resume_after']:
+        line += f"; resumes after {display_path(run['resume_after'])}"
+    return line
+
+
+def report_verify_status(db_path, prefix=None, depth=1, runs=10):
+    """How much of the database was verified, and when; the scan walks; and
+    the last runs (#124). Reads only the database.
+
+    The rows are grouped by their first `depth` directory components, or
+    taken as one group under `prefix`. The total line adds up every group,
+    so it equals the rows and the bytes of the files table in scope.
+
+    Returns:
+        list[str]: the report lines.
+    """
+    groups = {}
+    for path, size, when, result in iter_verify_status(db_path, prefix):
+        name = prefix if prefix else group_of(path, depth)
+        groups.setdefault(name, _Group()).add(size, when, result)
+    total = _Group()
+    lines = [f"verify status of {display_path(prefix) if prefix else 'every row'}"
+             + ("" if prefix else f", grouped at depth {depth}") + ":"]
+    for name in sorted(groups):
+        lines.append(groups[name].line(display_path(name)))
+        total.merge(groups[name])
+    lines.append(total.line("total"))
+
+    lines.append("scan walks:")
+    walks = scan_walks(db_path)
+    if not walks:
+        lines.append("  no scan recorded")
+    for paths, complete, unfinished in walks:
+        line = (f"  {display_path(paths)}: last complete walk "
+                f"{_when(complete)}")
+        if unfinished:
+            index, last, updated = unfinished
+            where = display_path(last) if last else "the start"
+            line += (f"; unfinished walk stopped {_when(updated)} in path "
+                     f"{index + 1}, after {where}")
+        lines.append(line)
+
+    recent = recent_runs(db_path, runs)
+    lines.append(f"last {len(recent)} run(s):" if recent
+                 else "no run recorded")
+    lines.extend(_run_line(run) for run in recent)
+    return lines
+

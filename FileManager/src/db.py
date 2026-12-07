@@ -528,6 +528,22 @@ SCAN_STATE_SCHEMA = """
 """
 
 
+def _fs(path):
+    """A path for a checkpoint or run column, as its exact bytes.
+
+    sqlite3 cannot bind a `str` that holds a name that is not valid UTF-8
+    (#82, #83), and a checkpoint or a run record must not stop a scan for
+    that. These columns are not `files.path`, so bytes in them do not change
+    how a path is recorded.
+    """
+    return None if path is None else os.fsencode(path)
+
+
+def _unfs(value):
+    """The inverse of `_fs`, for a value read back."""
+    return os.fsdecode(value) if isinstance(value, bytes) else value
+
+
 def _table_exists(conn, name):
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
                         "AND name = ?", (name,)).fetchone() is not None
@@ -538,9 +554,10 @@ def scan_checkpoint(db_path, paths):
     def work(conn):
         if not _table_exists(conn, 'scan_state'):
             return None
-        return conn.execute(
+        row = conn.execute(
             "SELECT top_index, last_path FROM scan_state WHERE paths = ?",
-            (paths,)).fetchone()
+            (_fs(paths),)).fetchone()
+        return None if row is None else (row[0], _unfs(row[1]))
     return with_connection(db_path, work, description="read scan checkpoint")
 
 
@@ -553,7 +570,7 @@ def save_scan_checkpoint(db_path, paths, top_index, last_path, when_ms):
             "VALUES (?, ?, ?, ?) ON CONFLICT(paths) DO UPDATE SET "
             "top_index = excluded.top_index, last_path = excluded.last_path, "
             "updated = excluded.updated",
-            (paths, top_index, last_path, when_ms))
+            (_fs(paths), top_index, _fs(last_path), when_ms))
     with_connection(db_path, work, commit=True,
                     description="save scan checkpoint")
 
@@ -562,9 +579,172 @@ def clear_scan_checkpoint(db_path, paths):
     """Forget the checkpoint of `paths`: the walk reached its end."""
     def work(conn):
         if _table_exists(conn, 'scan_state'):
-            conn.execute("DELETE FROM scan_state WHERE paths = ?", (paths,))
+            conn.execute("DELETE FROM scan_state WHERE paths = ?",
+                         (_fs(paths),))
     with_connection(db_path, work, commit=True,
                     description="clear scan checkpoint")
+
+
+# One row per run of `verify-db` or `scan` (#124), so the operator can ask
+# later how much of a database was verified and when, without the log of each
+# run. A row is written when the run starts and completed when it ends, so a
+# run that died keeps a row with no end. Created by its first writer.
+RUNS_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS runs (
+        id INTEGER PRIMARY KEY,
+        action TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        budget INTEGER,
+        started INTEGER NOT NULL,
+        ended INTEGER,
+        ended_as TEXT,
+        files_read INTEGER,
+        bytes_read INTEGER,
+        matched INTEGER,
+        mismatched INTEGER,
+        unreadable INTEGER,
+        hashed INTEGER,
+        skipped INTEGER,
+        failed INTEGER,
+        resume_after TEXT
+    )
+"""
+
+# The counts a run can record, in the order of the table.
+RUN_COUNTS = ('files_read', 'bytes_read', 'matched', 'mismatched',
+              'unreadable', 'hashed', 'skipped', 'failed', 'resume_after')
+
+
+def start_run(db_path, action, scope, budget, started_ms):
+    """Record that a run started, and return its id (#124).
+
+    Args:
+        scope (str): what the run reads: the prefix of a verify, '' for
+            every row, or the comma-separated paths of a scan.
+        budget (int | None): the --max-runtime in seconds.
+    """
+    def work(conn):
+        conn.execute(RUNS_SCHEMA)
+        return conn.execute(
+            "INSERT INTO runs (action, scope, budget, started) "
+            "VALUES (?, ?, ?, ?)",
+            (action, _fs(scope), budget, started_ms)).lastrowid
+    return with_connection(db_path, work, commit=True,
+                           description="record the start of a run")
+
+
+def finish_run(db_path, run_id, ended_ms, ended_as, counts):
+    """Complete the row of a run: how it ended and what it read (#124).
+
+    `ended_as` is 'complete', 'time budget', 'signal' or 'error'. `counts`
+    holds any of RUN_COUNTS.
+    """
+    names = [name for name in RUN_COUNTS if name in counts]
+    assignments = ''.join(f", {name} = ?" for name in names)
+
+    def work(conn):
+        conn.execute(
+            f"UPDATE runs SET ended = ?, ended_as = ?{assignments} "
+            "WHERE id = ?",
+            (ended_ms, ended_as,
+             *(_fs(counts[name]) if name == 'resume_after' else counts[name]
+               for name in names), run_id))
+    with_connection(db_path, work, commit=True,
+                    description="record the end of a run")
+
+
+def bytes_verified_since(db_path, since_ms, prefix=None):
+    """The recorded size of the rows verified at `since_ms` or later.
+
+    Called after `verify_db`, which creates the state table first.
+    """
+    def work(conn):
+        clause, params = _prefix_clause(prefix)
+        (total,) = conn.execute(
+            "SELECT COALESCE(SUM(f.size), 0) FROM verify_state v "
+            "JOIN files f ON f.path = v.path WHERE v.last_verified >= ?"
+            + clause, (since_ms, *params)).fetchone()
+        return total
+    return with_connection(db_path, work, description="add up bytes verified")
+
+
+def recent_runs(db_path, limit):
+    """The last `limit` runs, newest first, as dicts. [] with no table."""
+    def work(conn):
+        if not _table_exists(conn, 'runs'):
+            return []
+        cursor = conn.execute(
+            "SELECT * FROM runs ORDER BY started DESC, id DESC LIMIT ?",
+            (limit,))
+        names = [column[0] for column in cursor.description]
+        runs = [dict(zip(names, row)) for row in cursor.fetchall()]
+        for run in runs:
+            run['scope'] = _unfs(run['scope'])
+            run['resume_after'] = _unfs(run['resume_after'])
+        return runs
+    return with_connection(db_path, work, description="read recent runs")
+
+
+def scan_walks(db_path):
+    """For each list of scan paths: (paths, ended of the last complete walk
+    or None, the unfinished walk's (top_index, last_path, updated) or None).
+
+    A complete walk is a scan run that ended 'complete'. The unfinished walk
+    is the `scan_state` checkpoint (#123).
+    """
+    def work(conn):
+        complete = {}
+        if _table_exists(conn, 'runs'):
+            complete = {_unfs(scope): ended for scope, ended in conn.execute(
+                "SELECT scope, MAX(ended) FROM runs WHERE action = 'scan' "
+                "AND ended_as = 'complete' GROUP BY scope")}
+        unfinished = {}
+        if _table_exists(conn, 'scan_state'):
+            unfinished = {_unfs(paths): (index, _unfs(last), updated) for
+                          paths, index, last, updated in conn.execute(
+                              "SELECT paths, top_index, last_path, updated "
+                              "FROM scan_state")}
+        return [(paths, complete.get(paths), unfinished.get(paths))
+                for paths in sorted(set(complete) | set(unfinished))]
+    return with_connection(db_path, work, description="read scan walks")
+
+
+def verify_status_page(db_path, prefix, after, limit=VERIFY_PAGE_SIZE):
+    """(path, size, last_verified, last_result) for up to `limit` rows by
+    path, after the path `after` (#124). Rows with no state, or a database
+    with no state table, give None for the last two."""
+    def work(conn):
+        clause, params = _prefix_clause(prefix)
+        if after is not None:
+            clause += " AND f.path > ?"
+            params += (after,)
+        if _table_exists(conn, 'verify_state'):
+            sql = ("SELECT f.path, f.size, v.last_verified, v.last_result "
+                   "FROM files f LEFT JOIN verify_state v ON v.path = f.path")
+        else:
+            sql = "SELECT f.path, f.size, NULL, NULL FROM files f"
+        return conn.execute(
+            sql + " WHERE f.path IS NOT NULL" + clause +
+            " ORDER BY f.path LIMIT ?", (*params, limit)).fetchall()
+    return with_connection(db_path, work,
+                           description="read a page of verify status")
+
+
+def iter_verify_status(db_path, prefix=None, page_size=VERIFY_PAGE_SIZE):
+    """Every row's (path, size, last_verified, last_result), a page at a
+    time, ordered by path. Rows with a NULL path come first, with no prefix."""
+    if not prefix:
+        yield from _read_all(
+            db_path, "SELECT path, size, NULL, NULL FROM files "
+                     "WHERE path IS NULL",
+            description="read rows with no path")
+    after = None
+    while True:
+        page = verify_status_page(db_path, prefix, after, page_size)
+        yield from page
+        if len(page) < page_size:
+            return
+        after = page[-1][0]
 
 
 def store_file_info(db_path, path, hashed):
