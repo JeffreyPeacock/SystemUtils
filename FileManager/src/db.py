@@ -324,6 +324,11 @@ VERIFY_STATE_SCHEMA = (
         DELETE FROM verify_state WHERE path = OLD.path;
     END
     """,
+    # The order of #122: by outcome, then oldest first, then path.
+    """
+    CREATE INDEX IF NOT EXISTS verify_state_order
+    ON verify_state (last_result, last_verified, path)
+    """,
     """
     CREATE TRIGGER IF NOT EXISTS verify_state_on_change
     AFTER UPDATE OF md5sum, size, last_modified, path ON files
@@ -384,6 +389,110 @@ def record_verify_results(db_path, results):
         )
     with_connection(db_path, work, commit=True,
                     description=f"record {len(rows)} verify result(s)")
+
+
+def _prefix_clause(prefix, column="f.path"):
+    """An SQL condition for rows under `prefix`, with its parameters."""
+    if not prefix:
+        return "", ()
+    return f" AND {column} LIKE ?", (f"{prefix}%",)
+
+
+def _never_verified_page(db_path, prefix, after, limit):
+    """Rows with no verify state, by path, after the path `after`."""
+    clause, params = _prefix_clause(prefix)
+    if after is not None:
+        clause += " AND f.path > ?"
+        params += (after,)
+    return _read_all(
+        db_path,
+        "SELECT f.path, f.md5sum FROM files f "
+        "LEFT JOIN verify_state v ON v.path = f.path "
+        "WHERE v.path IS NULL AND f.path IS NOT NULL" + clause +
+        " ORDER BY f.path LIMIT ?",
+        (*params, limit),
+        description="read a page of rows never verified",
+    )
+
+
+def _verified_page(db_path, prefix, matched, before_ms, after, limit):
+    """Rows with verify state older than `before_ms`, oldest first, after the
+    (last_verified, path) key `after`. `matched` chooses the rows whose last
+    outcome was a match, or the others."""
+    clause, params = _prefix_clause(prefix)
+    if after is not None:
+        clause += " AND (v.last_verified, v.path) > (?, ?)"
+        params += after
+    outcome = "v.last_result = ?" if matched else "v.last_result != ?"
+    return _read_all(
+        db_path,
+        "SELECT v.path, f.md5sum, v.last_verified FROM verify_state v "
+        "JOIN files f ON f.path = v.path "
+        f"WHERE {outcome} AND v.last_verified < ?" + clause +
+        " ORDER BY v.last_verified, v.path LIMIT ?",
+        (VERIFY_MATCHED, before_ms, *params, limit),
+        description="read a page of verified rows",
+    )
+
+
+def iter_verify_order(db_path, before_ms, prefix=None,
+                      page_size=VERIFY_PAGE_SIZE):
+    """Every (path, md5sum) to verify, in the order of #122, a page at a time.
+
+    1. Rows whose last verify did not match: a mismatch or an unreadable file
+       does not count as verified, and stays first in line (#121). Oldest
+       first.
+    2. Rows never verified, by path.
+    3. Rows whose last verify matched, oldest first.
+
+    Ties are broken by path. A row whose state is `before_ms` or newer is left
+    out: this run already verified it. So a row is read at most once per run,
+    although each verified row moves to the end of the order.
+
+    `ensure_verify_state` must have run first. Rows with a NULL path come
+    before everything when no prefix is given, as in `iter_recorded_checksums`.
+    """
+    if not prefix:
+        yield from _read_all(
+            db_path,
+            "SELECT path, md5sum FROM files WHERE path IS NULL",
+            description="read recorded checksums with no path",
+        )
+    for matched in (False, None, True):
+        after = None
+        while True:
+            if matched is None:
+                page = _never_verified_page(db_path, prefix, after, page_size)
+                rows = page
+            else:
+                page = _verified_page(db_path, prefix, matched, before_ms,
+                                      after, page_size)
+                rows = [(path, md5) for path, md5, _ in page]
+            yield from rows
+            if len(page) < page_size:
+                break
+            last = page[-1]
+            after = last[0] if matched is None else (last[2], last[0])
+
+
+def count_not_verified_since(db_path, since_ms, prefix=None):
+    """The rows under `prefix` with no match recorded at `since_ms` or later.
+
+    After a run that started at `since_ms`, this is the work left: rows never
+    verified, rows whose last outcome was not a match, and rows verified
+    before the run (#122). `ensure_verify_state` must have run first.
+    """
+    clause, params = _prefix_clause(prefix)
+    (count,) = _read_all(
+        db_path,
+        "SELECT COUNT(*) FROM files f "
+        "LEFT JOIN verify_state v ON v.path = f.path "
+        "WHERE f.path IS NOT NULL" + clause +
+        " AND (v.path IS NULL OR v.last_result != ? OR v.last_verified < ?)",
+        (*params, VERIFY_MATCHED, since_ms),
+        description="count the rows not verified since the run started",
+    )[0]
+    return count
 
 
 def verify_state_of(db_path, path):

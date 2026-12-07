@@ -1654,3 +1654,51 @@ the same before and after".
 
 **Related issues:** #121, #119, #50, #98
 
+---
+
+## verify-db works oldest first and stops at a time budget (#122)
+
+**Problem.** A full verify of one database takes one to several days, and the
+operator can give it a window of 4 to 6 hours a night (#119). A run stopped
+from outside, for example by `timeout`, ended with no summary, and the next
+run started again at the first path.
+
+**Decision.** `--max-runtime DURATION`, and an order that puts the oldest
+work first, so repeated runs cover every row in scope with no state outside
+the database.
+
+- The order is: rows whose last verify did not match (oldest first), then
+  rows never verified (by path), then the oldest match. The #121 rule says
+  that a mismatch or an unreadable file is not verified and stays first in
+  line. Putting those rows first also tells the operator early whether a
+  failure is still there. Path is the tie-break.
+- A row whose state is at or after the run's start is left out of the run.
+  Each verified row moves to the end of the order, and without this filter a
+  run would read it again. The pages are keyset pages: by path for the rows
+  never verified, and by (last_verified, path) for the others, with an index
+  on (last_result, last_verified, path).
+- The run asks `RunControl.reason` before it takes each file. On a stop it
+  cancels the futures that have not started, finishes the files being read,
+  and records them. A cancelled future is not a result: counting it as
+  unreadable would make every stop exit 3.
+- SIGTERM and SIGINT stop the run the same way. The first signal puts the
+  previous handlers back, so a second signal acts as it did before.
+- Exit 6 for a stop. Not 0, because a partial run is not a pass. Not 3,
+  because every file the run took was read. A mismatch (4) and an unreadable
+  file (3) win over it.
+- The summary gives the rows in scope with no match recorded since the run
+  started. That is one count over the scope at the end of the run.
+
+**What was ruled out.**
+
+- *Interrupting the files being read.* A large video can take minutes, and a
+  run can overrun its budget by that much. A half-read file has no outcome,
+  and the operator's window has slack.
+- *Never-verified rows before failed rows.* The ticket put never-verified rows
+  first. The #121 rule says that a failed row stays first in line, and the
+  failed rows are few.
+- *A resume point kept as a path.* The order moves as rows are verified, so a
+  position in it would go stale. The verify state is the resume point.
+
+**Related issues:** #122, #121, #119
+
