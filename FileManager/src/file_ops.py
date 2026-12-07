@@ -10,7 +10,8 @@ from queue import Queue
 
 from src.db import (
     store_file_info, check_for_duplicates, get_file_info,
-    count_paths_with_prefix, iter_recorded_checksums,
+    count_paths_with_prefix, ensure_verify_state, iter_recorded_checksums,
+    record_verify_results,
 )
 # The module, not the name: tests/test_removal_function_names.py requires that
 # no removal function is reachable as an attribute of this module (#7).
@@ -55,6 +56,12 @@ SCAN_QUEUE_MAXSIZE = SCAN_QUEUE_MEMORY_BYTES // BYTES_PER_QUEUED_PATH  # 68,759
 # collecting any, so the futures grew with the database as the row list did.
 # A few per worker keeps every worker busy while one result is collected.
 VERIFY_IN_FLIGHT_PER_WORKER = 4
+
+# How many verify results are written in one transaction (#121). One commit per
+# file would cost about 9 ms each (#98), which is hours on millions of rows. A
+# run that dies loses at most this many results, and those rows are verified
+# again by the next run.
+VERIFY_STATE_BATCH = 1000
 
 # What `process_file` returns for a file smaller than `--min-size` (#105): not
 # read, and either it had no row, or its row was deleted.
@@ -491,10 +498,15 @@ def verify_one_recording(path, stored_md5, tally):
 def verify_db(db_path, num_threads=4, prefix=None, tally=None):
     """Rehash recorded files and compare against the stored checksums (#50).
 
-    Read-only with respect to the database. Nothing is updated, removed or
-    rewritten: the stored checksum is the baseline being tested, and a verify
-    that "repaired" it would be a no-op on its second run and would have
-    destroyed the only evidence of corruption on its first.
+    Read-only with respect to the baseline. No row of `files` is updated,
+    removed or rewritten: the stored checksum is the baseline being tested, and
+    a verify that "repaired" it would be a no-op on its second run and would
+    have destroyed the only evidence of corruption on its first.
+
+    The one write is the verify state (#121): for each row read, the time and
+    the outcome go into the `verify_state` table, in batches of
+    VERIFY_STATE_BATCH rows. The results of the files finished before an
+    exception are still written.
 
     Args:
         db_path (str): The path to the database file.
@@ -518,27 +530,45 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None):
         f"recorded path(s)" + (f" under {prefix}" if prefix else "")
     )
 
+    ensure_verify_state(db_path)
     in_flight = {}
+    pending = []
+
+    def flush():
+        if pending:
+            record_verify_results(db_path, pending)
+            pending.clear()
 
     def collect(return_when):
         done, _ = wait(in_flight, return_when=return_when)
         for future in done:
-            path = in_flight.pop(future)
+            path, stored = in_flight.pop(future)
             try:
-                future.result()
+                outcome = future.result()
             except Exception as e:
                 # verify_one_recording catches read errors itself, so reaching
                 # here means something else broke -- it is still not a pass.
                 logging.error(f"VERIFY failed {path}: {e}")
                 tally.record_unreadable(path, e)
+                outcome = 'unreadable'
+            pending.append((path, stored, outcome, int(time.time() * 1000)))
+        if len(pending) >= VERIFY_STATE_BATCH:
+            flush()
 
     limit = max(1, num_threads) * VERIFY_IN_FLIGHT_PER_WORKER
-    with ThreadPoolExecutor(max_workers=num_threads) as executor:
-        for path, stored in iter_recorded_checksums(db_path, prefix):
-            if len(in_flight) >= limit:
-                collect(FIRST_COMPLETED)
-            in_flight[executor.submit(verify_one_recording, path, stored,
-                                      tally)] = path
-        collect(ALL_COMPLETED)
+    try:
+        with ThreadPoolExecutor(max_workers=num_threads) as executor:
+            for path, stored in iter_recorded_checksums(db_path, prefix):
+                if len(in_flight) >= limit:
+                    collect(FIRST_COMPLETED)
+                in_flight[executor.submit(verify_one_recording, path, stored,
+                                          tally)] = (path, stored)
+            collect(ALL_COMPLETED)
+    finally:
+        # After an exception the executor has finished the files in flight,
+        # and their results are still worth keeping.
+        if in_flight:
+            collect(ALL_COMPLETED)
+        flush()
 
     return tally
