@@ -3,26 +3,31 @@
 The SystemUtils project board (#14) on GitHub holds the authoritative detail; this doc is the
 at-a-glance ordering view the board doesn't give cleanly.
 
-**Snapshot:** 2026-12-04 22:13 MST · 10 open · all in Backlog
+**Snapshot:** 2026-12-07 11:52 MST · 15 open · all in Backlog
 
 |  Pri   |  #  |  Status |    Area   | Title | Note |
 |:------:|:---:|:-------:|:---------:|-------|------|
-| **p1** | 108 | Backlog | Reporting | report-duplicates: rsync filter rules with protect<br>and risk, remove only when a protected copy exists | A DVD folder holds byte-identical `.IFO` /`.BUP`<br>pairs and identical `.VOB` files that must all<br>stay. Today the owner finds them by eye in the<br>removal script. `P` rules protect them, and a file<br>is removed only when its group has a protected<br>copy. |
 | **p2** |  96 | Backlog |  Database | --prefix matches with SQL LIKE: _ and % are<br>wildcards, and case is ignored | Every `--prefix` query uses `LIKE` , so `_` and `%`<br>are wildcards and ASCII case is ignored. Since #94<br>the removal script of `report-duplicates --prefix`<br>can then hold `rm` lines outside the named tree. |
 | **p3** |  83 | Backlog |  Database | A file whose name is not valid UTF-8 cannot be<br>recorded: sqlite3 rejects the path | sqlite3 encodes a bound `str` as strict UTF-8, so<br>the path is counted as failed and never indexed. It<br>is reported, not silent, and exits 3. Needs an<br>owner decision on the storage form (BLOB, an<br>escaped text form, or refuse and rename) before any<br>code. Renaming the file with #82's output is the<br>workaround. |
 | **p3** |  98 | Backlog |  Database | scan: one writer thread with batched commits, not<br>two connections per file | Two connections per file cost 9.22 ms (measured);<br>batched commits cost 0.012 ms. About 41 hours on<br>`/<mount-point>` , small for video. Depends on #97;<br>revertable on its own. |
-| **p3** |  99 | Backlog |  Scanning | Measure scan throughput by --threads on a spinning<br>disk (sdd) | Eight readers on one spinning disk can lower<br>throughput. Production data (comment 7432527664):<br>4 threads read within 5% of 8, with 40% less wait<br>per read. Recommends 4; the controlled test is<br>still needed for a firm number. |
+| **p3** |  99 | Backlog |  Scanning | Measure scan throughput by --threads on a spinning<br>disk (sdd) | Eight readers on one spinning disk can lower<br>throughput. Production data (comment 7432527664): 4<br>threads read within 5% of 8, with 40% less wait per<br>read. Recommends 4; the controlled test is still<br>needed for a firm number. |
 | **p3** | 109 | Backlog |  Scanning | scan: rsync exclude and include rules | Same parser and matcher as #108, `-` and `+` only.<br>The walk does not enter an excluded directory.<br>Existing rows under an excluded path stay (owner to<br>confirm). |
 | **p3** | 112 | Backlog | Reporting | report-duplicates: as the last keep rule, keep the<br>file with the longest name | Replaces byte order as the last keep rule. The<br>copy-name rule must apply to every candidate first,<br>or `name (1).mp4` wins over `name.mp4` by length. |
 | **p3** | 113 | Backlog | Reporting | Copy-name rule: &lt;stem&gt;-(N).&lt;suffix&gt; is<br>a copy of &lt;stem&gt;.&lt;suffix&gt; | Needed before #112: without it the longest-name<br>rule keeps `x-(0001).wmv` over `x.wmv` . 6 groups<br>in one real database. |
 | **p3** | 114 | Backlog | Reporting | Copy-name rule: a year in parentheses is not a copy<br>number | `<stem> (2012).mp4` is treated as a copy of<br>`&lt;stem&gt;.mp4` today and removed, although it<br>has more information. 582 such names in one real<br>database. |
+| **p3** | 119 | Backlog |     —     | Epic: verify-db and scan in time-boxed runs that<br>track their own progress | |
+| **p3** | 120 | Backlog |  Database | verify-db: take several prefixes in one run, from<br>the command line or a file | |
+| **p3** | 121 | Backlog |  Database | verify-db: record when each row was last verified,<br>without touching the baseline | |
+| **p3** | 122 | Backlog |  Scanning | verify-db: stop cleanly at a time budget, and<br>continue from the oldest rows on the next run | |
+| **p3** | 123 | Backlog |  Scanning | scan: stop cleanly at a time budget, and continue<br>the walk on the next run | |
 | **p4** |  53 | Backlog |    GUI    | New utility: a GUI duplicate browser and editor,<br>separate from the CLI scanner | Carries the decision from #11 — the requirements<br>gap was resolved by making the GUI its own<br>application rather than revising the requirement.<br>Carries the defect from #3 as well: the old GUI<br>wrote `PY_VAR3` , the checkbox object, not a path,<br>so its `rm_commands.txt` was never runnable. Build<br>the path logic outside the widget tree this time.<br>Still needs a name and its own `component:` label. |
+| **p4** | 124 | Backlog | Reporting | Record each verify and scan run, and report how<br>much of a database was verified and when | |
 
 ## Tally
 
 | Priority | p1 | p2 | p3 | p4 | p5 | — | Total |
 |----------|---:|---:|---:|---:|---:|--:|------:|
-| Open | 1 | 1 | 7 | 1 | 0 | 0 | 10 |
+| Open | 0 | 1 | 12 | 2 | 0 | 0 | 15 |
 
 &nbsp;
 
