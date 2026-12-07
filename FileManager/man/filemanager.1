@@ -31,6 +31,10 @@ filemanager \- index files by MD5 checksum and report duplicates across filesyst
 .OP \-\-exclude\-prefix list
 .OP \-\-min\-duplicates n
 .OP \-\-keep\-path\-prefix list
+.OP \-\-filter rule
+.OP \-\-exclude pattern
+.OP \-\-include pattern
+.OP \-\-filter\-from file
 .OP \-\-removed\-log file
 .OP \-\-dirA path
 .OP \-\-dirB path
@@ -204,6 +208,9 @@ The run header and every other line that is not a command start with
 .B \-\-keep\-path\-prefix
 chooses the copy to keep; see
 .B Choosing the file to keep
+below.
+Filter rules can protect files and leave files out of every group; see
+.B Filter rules
 below.
 With
 .BR \-\-prefix ,
@@ -517,6 +524,40 @@ and a trailing
 makes no difference.
 Without it, a warning goes to standard error and into the script, and the
 default rule chooses.
+A filter rule given with it exits 1; use a
+.B P
+rule instead.
+.TP
+.BI \-\-filter " rule"
+.B report\-duplicates
+only: one filter rule, in the syntax of
+.BR rsync (1):
+a type, one space, and a pattern.
+The option can be given more than once.
+See
+.B Filter rules
+below.
+An unknown type or an empty pattern exits 1, and so does a filter option on
+any other action.
+.TP
+.BI \-\-exclude " pattern"
+.TQ
+.BI \-\-include " pattern"
+The same as
+.B \-\-filter
+with the rule
+.RB ` "\- \fIpattern\fP" '
+or
+.RB ` "+ \fIpattern\fP" '.
+.TP
+.BI \-\-filter\-from " file"
+Read one rule per line from
+.IR file .
+A blank line and a line that starts with
+.B #
+are not rules.
+The rules keep their place among the other filter options.
+A file that cannot be read exits 1.
 .TP
 .BI \-\-dirA " path"
 .TQ
@@ -908,6 +949,89 @@ keeps the copy under
 .B /mnt/organized
 when there is one, and otherwise a copy under
 .BR /mnt/backup .
+.SS Filter rules
+A rule is a type, one space, and a pattern.
+The rules are tested in the order given, and the first rule that matches a
+file, or a directory above the file, decides:
+.TP
+.BI "\- " pattern
+The file is in no group.
+It is never removed, and it does not count as a copy.
+.TP
+.BI "+ " pattern
+The file is treated normally.
+.TP
+.BI "P " pattern
+The file is protected: it is never removed, and it is a kept copy.
+.TP
+.BI "R " pattern
+The file can be removed.
+.PP
+A file that no rule matches is treated normally.
+Unlike
+.BR rsync (1),
+the order of the rules decides, not the depth of the directory, so a rule
+on a directory wins over a later rule on a directory below it.
+.PP
+If any rule is a
+.B P
+rule, each group keeps every protected file and removes the other files.
+A group with no protected file removes nothing, and so does a group in which
+every file is protected.
+If no rule is a
+.B P
+rule, the default rule above chooses the file to keep.
+If one protected file fails the test before removal, nothing in its group is
+removed.
+.PP
+Patterns are matched against the recorded path, with the rules of
+.BR rsync (1):
+.B *
+and
+.B ?
+match inside one name,
+.B **
+matches across
+.BR / ,
+and
+.B [...]
+is a character class.
+A leading
+.B /
+anchors the pattern at the root of the file system.
+Any other pattern matches the end of the path, at a name boundary, so a
+pattern with no
+.B /
+matches one name at any depth.
+A trailing
+.B /
+matches a directory only, so
+.B VIDEO_TS/
+does not match
+.BR VIDEO_TS2 .
+Matching is case-sensitive.
+.PP
+The script header lists each rule with the number of recorded files it
+decides, so a rule with a typing error shows 0.
+It also gives the number of groups that had no protected copy and the number
+in which every file was protected.
+.PP
+For example, this rules file keeps the disc folder
+.B /mnt/a/Video/Disc
+complete, removes each file of a second copy that has a protected copy, and
+protects every DVD and Blu-ray folder, whose
+.B .IFO
+and
+.B .BUP
+files are identical by design:
+.PP
+.EX
+P /mnt/a/Video/Disc/
+R /mnt/b/Video/REVIEW/Disc2/
+P VIDEO_TS/
+P VIDEO_RM/
+P BDMV/
+.EE
 .SS Choosing between scan and verify\-db
 They answer different questions and neither substitutes for the other.
 .B scan

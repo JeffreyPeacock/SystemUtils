@@ -11,11 +11,15 @@ import datetime
 import io
 import logging
 import argparse
+from collections.abc import Callable
 from src.db import (
     AuditCounts, count_below_min_size,
     initialize_db, audit_db, find_duplicate_groups, get_file_info,
-    get_md5_by_path, scan_and_report_unique_files, remove_record_by_path,
-    remove_records_by_regex,
+    get_md5_by_path, iter_recorded_checksums, scan_and_report_unique_files,
+    remove_record_by_path, remove_records_by_regex,
+)
+from src.filter_rules import (
+    Classifier, RuleError, has_protect_rule, parse_rules, rules_from_lines,
 )
 from src.file_ops import (
     scan, check_file, process_file, ScanTally, verify_db,
@@ -31,8 +35,8 @@ from src.reporting import (
     report_files_for_prefix,
 )
 from src.removal import (
-    NO_PREFIX_WARNING, ScriptTally, comment_path, group_lines,
-    script_closing, script_preamble,
+    NO_PREFIX_WARNING, FilterTally, ScriptTally, comment_path,
+    filtered_groups, group_lines, script_closing, script_preamble,
 )
 from src.removed_log import audit_removed_log
 from src.utils import display_path, report_settings
@@ -54,7 +58,8 @@ def usage():
         [--min-size <bytes>] [--prefix <prefix>] [--dirA <dirA>] [--dirB <dirB>] [--min-duplicates <min_duplicates>]
         [--exclude-prefix <exclude_prefix>] [--regex] [--dry-run]
         [--prune-missing-dirs] [--keep-path-prefix <prefix,...>]
-        [--removed-log <file>]
+        [--filter <rule>] [--exclude <pattern>] [--include <pattern>]
+        [--filter-from <file>] [--removed-log <file>]
 
     Actions:
         scan                Scan a comma-separated list of directories or files.
@@ -166,6 +171,26 @@ def usage():
                             Without it, the script keeps the first path, or the
                             original name when the first path is a "(N)" copy,
                             and a warning is printed.
+        --filter            report-duplicates only: one filter rule in rsync
+                            syntax, a type, one space and a pattern. Can be
+                            given more than once. The first rule that matches a
+                            file, or a directory above it, decides:
+                              - PATTERN  the file is in no group, never removed
+                              + PATTERN  the file is treated normally
+                              P PATTERN  the file is protected: never removed,
+                                         and it is a kept copy
+                              R PATTERN  the file can be removed
+                            If any rule is a P rule, a group keeps every
+                            protected file and removes the others, and a group
+                            with no protected file removes nothing. Patterns:
+                            * and ? stay inside one name, ** crosses /, a
+                            leading / anchors at the root, a trailing / matches
+                            a directory. Cannot be used with --keep-path-prefix.
+        --exclude           Same as --filter '- PATTERN'.
+        --include           Same as --filter '+ PATTERN'.
+        --filter-from       Read one rule per line from this file. Blank lines
+                            and lines that start with # are ignored. The rules
+                            keep their order with the other filter options.
 
     Examples:
         python main.py scan /path/to/dir1,/path/to/dir2 --db-path /path/to/db --threads 4 --min-size 1
@@ -177,6 +202,7 @@ def usage():
         python main.py audit-db --db-path /path/to/db --threads 4 --exclude-prefix /exclude/path1,/exclude/path2
         bash remove.sh | python main.py audit-db --db-path /path/to/db --removed-log -
         python main.py report-duplicates --db-path /path/to/db --min-size 1 --keep-path-prefix /mnt/organized > remove.sh
+        python main.py --db-path /path/to/db --min-size 1 --filter-from rules.txt report-duplicates > remove.sh
         python main.py report-duplicate-sizes --db-path /path/to/db
         python main.py report-prefix-count --db-path /path/to/db --prefix <prefix>
         python main.py remove-record /path/to/file --db-path /path/to/db
@@ -329,6 +355,55 @@ def _parse_keep_prefixes(values):
     return prefixes, None
 
 
+def _tagged(kind: str) -> Callable[[str], tuple[str, str]]:
+    """An argparse `type` that keeps which filter option gave the value."""
+    def tag(value: str) -> tuple[str, str]:
+        return kind, value
+    return tag
+
+
+def _parse_filters(action, entries, keep_prefixes):
+    """The filter rules in the order given, or an error message (#108).
+
+    Args:
+        action: the action of this run.
+        entries: what argparse collected for --filter, --exclude, --include
+            and --filter-from, as (kind, value) in the order given, or None.
+        keep_prefixes: the parsed --keep-path-prefix list.
+
+    Returns:
+        tuple: (rules, None) or (None, message). rules is an empty list when
+            no filter option was given.
+    """
+    if not entries:
+        return [], None
+    if action != 'report-duplicates':
+        return None, (f"the filter options (--filter, --exclude, --include, "
+                      f"--filter-from) apply only to report-duplicates, not "
+                      f"to {action}")
+    if keep_prefixes:
+        return None, ("--keep-path-prefix cannot be used with a filter rule: "
+                      "the two choose the kept file in different ways. Use "
+                      "'P PREFIX/' instead")
+    texts = []
+    for kind, value in entries:
+        if kind == 'file':
+            try:
+                with open(value, encoding='utf-8',
+                          errors='surrogateescape') as handle:
+                    texts.extend(rules_from_lines(handle))
+            except OSError as exc:
+                return None, f"cannot read --filter-from {value!r}: {exc}"
+        elif kind == 'rule':
+            texts.append(value)
+        else:
+            texts.append(f"{kind} {value}")
+    try:
+        return parse_rules(texts), None
+    except RuleError as exc:
+        return None, str(exc)
+
+
 def _database_directory_problem(db_path):
     """Why the database cannot be opened where `db_path` puts it, or None.
 
@@ -419,7 +494,7 @@ def _print_run_header(action, paths, db_path, threads, comment=False,
 
 
 def _print_removal_script(db_path, min_duplicates, prefix, keep_prefixes,
-                          min_size):
+                          min_size, rules=()):
     """The body of the removal script that `report-duplicates` prints (#89).
 
     The whole of stdout is a bash script: the preamble and the commented run
@@ -429,6 +504,20 @@ def _print_removal_script(db_path, min_duplicates, prefix, keep_prefixes,
     operator remove the copies.
     """
     groups = find_duplicate_groups(db_path, min_duplicates, prefix, min_size)
+    protect_mode = has_protect_rule(rules)
+    work: list[tuple[str, list[tuple[str, int, int]], list[str] | None]] = [
+        (md5sum, rows, None) for md5sum, rows in groups.items()]
+    if rules:
+        classifier = Classifier(rules)
+        filters = FilterTally([0] * len(rules))
+        work = filtered_groups(groups, classifier, protect_mode, filters)
+        # Every recorded file, so a count of 0 means the rule matches nothing
+        # in the database, not only nothing in a group (owner, 2026-12-06).
+        for path, _ in iter_recorded_checksums(db_path):
+            if path is not None:
+                index = classifier.first_index(path)
+                if index is not None:
+                    filters.rule_counts[index] += 1
     print(f"# Found {len(groups)} duplicates")
     # A report that left files out says how many (#104).
     print(f"# min-size : {min_size} bytes; "
@@ -436,25 +525,52 @@ def _print_removal_script(db_path, min_duplicates, prefix, keep_prefixes,
           f"file(s) smaller than that are in no group")
     # One line per prefix, in priority order (#110). One prefix gives the
     # same line as before #110.
-    for keep_prefix in keep_prefixes or [None]:
-        print("# keep-path-prefix : "
-              + (comment_path(keep_prefix) if keep_prefix else "(none given)"))
-    if keep_prefixes and len(keep_prefixes) > 1:
-        print("# keep-path-prefix order: in each group, the first prefix that "
-              "holds a file of the group chooses the file to keep")
-    if not keep_prefixes:
-        print(f"# {NO_PREFIX_WARNING}")
-        print(NO_PREFIX_WARNING, file=sys.stderr)
+    if rules:
+        _print_filter_header(rules, filters, protect_mode)
+    if protect_mode:
+        print("# keep rule : every file that a P rule protects; a group with "
+              "no protected file removes nothing")
+    else:
+        for keep_prefix in keep_prefixes or [None]:
+            print("# keep-path-prefix : "
+                  + (comment_path(keep_prefix) if keep_prefix
+                     else "(none given)"))
+        if keep_prefixes and len(keep_prefixes) > 1:
+            print("# keep-path-prefix order: in each group, the first prefix "
+                  "that holds a file of the group chooses the file to keep")
+        if not keep_prefixes:
+            print(f"# {NO_PREFIX_WARNING}")
+            print(NO_PREFIX_WARNING, file=sys.stderr)
     print()
     tally = ScriptTally()
-    for md5sum, rows in groups.items():
+    for md5sum, rows, protected in work:
         # --min-duplicates 1 hands single files to this loop. A group of one
         # has nothing to remove.
         if len(rows) > 1:
-            for line in group_lines(md5sum, rows, keep_prefixes, tally):
+            for line in group_lines(md5sum, rows, keep_prefixes, tally,
+                                    protected):
                 print(line)
     for line in script_closing(tally):
         print(line)
+
+
+def _print_filter_header(rules, filters, protect_mode):
+    """The filter rules and what they did, as comments (#108).
+
+    Each rule shows how many recorded files it decided. A 0 is how a typing
+    error in a path shows.
+    """
+    for number, (rule, count) in enumerate(zip(rules, filters.rule_counts),
+                                           start=1):
+        print(f"# filter rule {number} : {comment_path(rule.text)}  "
+              f"(decides {count} recorded file(s))")
+    print(f"# groups left with fewer than 2 files by - rules: "
+          f"{filters.too_few_left}")
+    if protect_mode:
+        print(f"# groups with no protected copy, nothing removed: "
+              f"{filters.no_protected_copy}")
+        print(f"# groups in which every file is protected: "
+              f"{filters.all_protected}")
 
 
 def _audit_removed_log(db_path, args):
@@ -624,6 +740,14 @@ def main():
         help='report-duplicates only: keep the copy under these directories, '
              'comma-separated, in priority order'
     )
+    # One list, in the order given, for all four filter options (#108): the
+    # first rule that matches wins, so their order across options matters.
+    for flag, kind in (('--filter', 'rule'), ('--exclude', '-'),
+                       ('--include', '+'), ('--filter-from', 'file')):
+        parser.add_argument(
+            flag, dest='filters', action='append',
+            type=_tagged(kind),
+            help='report-duplicates only: a filter rule (#108); see help')
     parser.add_argument(
         '--regex', action='store_true',
         help="Treat remove-record's path as a regex matched against the whole path"
@@ -696,6 +820,12 @@ def main():
         usage()
         return 1
 
+    rules, problem = _parse_filters(args.action, args.filters, keep_prefixes)
+    if problem:
+        print(f"Error: {problem}")
+        usage()
+        return 1
+
     db_path = args.db_path if args.db_path else 'file_manager.db'
     if os.path.isdir(db_path):
         db_path = os.path.join(db_path, 'file_manager.db')
@@ -743,7 +873,7 @@ def main():
             return EXIT_INCOMPLETE
     elif args.action == 'report-duplicates':
         _print_removal_script(db_path, args.min_duplicates, args.prefix,
-                              keep_prefixes, min_size)
+                              keep_prefixes, min_size, rules)
 
     elif args.action == 'audit-db' and args.removed_log:
         return _audit_removed_log(db_path, args)

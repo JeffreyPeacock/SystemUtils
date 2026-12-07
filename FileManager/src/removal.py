@@ -17,6 +17,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from src.filter_rules import EXCLUDE, PROTECT, Classifier
 from src.utils import is_valid_utf8, shell_quoted
 
 # A name that a file manager or a browser gives to a second copy:
@@ -163,6 +164,7 @@ class ScriptTally:
     """What the script will do, for its closing summary."""
 
     groups: int = 0
+    kept: int = 0
     to_remove: int = 0
     bytes_freed: int = 0
 
@@ -174,7 +176,8 @@ def _unchanged(path: str, size: int, mtime_ms: int) -> str:
 
 def group_lines(md5sum: str, rows: Sequence[tuple[str, int, int]],
                 keep_prefixes: str | Sequence[str] | None,
-                tally: ScriptTally) -> list[str]:
+                tally: ScriptTally,
+                protected: Sequence[str] | None = None) -> list[str]:
     """The script lines for one duplicate group.
 
     `rows` are (path, recorded size, recorded mtime in ms), sorted by path
@@ -194,19 +197,27 @@ def group_lines(md5sum: str, rows: Sequence[tuple[str, int, int]],
     Each skip prints a SKIPPED line on stderr and counts towards exit 3.
     Size and mtime do not prove the contents are the same, but a hash of every
     file would read the whole volume.
+
+    `protected` is the list of files that P rules protect (#108). When it is
+    given, every one of them is kept, the keep rule is not used, and each kept
+    file is tested: if one fails, nothing in the group is removed.
     """
     recorded = {path: (size, mtime) for path, size, mtime in rows}
-    keep, remove = choose_keep([path for path, _, _ in rows],
-                               keep_prefixes)
+    paths = [path for path, _, _ in rows]
+    if protected:
+        keeps = list(protected)
+        remove = [path for path in paths if path not in keeps]
+    else:
+        keep, remove = choose_keep(paths, keep_prefixes)
+        keeps = [keep]
     tally.groups += 1
+    tally.kept += len(keeps)
     tally.to_remove += len(remove)
     tally.bytes_freed += sum(recorded[path][0] for path in remove)
-    kept = shell_word(keep)
-    lines = [
-        f"#  MD5: {md5sum}",
-        f"#  KEEP: {comment_path(keep)}",
-        f"if {_unchanged(keep, *recorded[keep])}; then",
-    ]
+    tests = ' && '.join(_unchanged(keep, *recorded[keep]) for keep in keeps)
+    lines = [f"#  MD5: {md5sum}"]
+    lines += [f"#  KEEP: {comment_path(keep)}" for keep in keeps]
+    lines.append(f"if {tests}; then")
     for path in remove:
         copy = shell_word(path)
         lines += [
@@ -217,14 +228,67 @@ def group_lines(md5sum: str, rows: Sequence[tuple[str, int, int]],
             "    skipped=$((skipped + 1))",
             "  fi",
         ]
+    lines.append("else")
+    for keep in keeps:
+        report = (f"printf 'SKIPPED: kept file missing or changed: %s\\n' "
+                  f"{shell_word(keep)} >&2")
+        # With one kept file, the else branch means that file failed. With
+        # more, name only the ones that failed.
+        lines.append(f"  {report}" if len(keeps) == 1 else
+                     f"  {_unchanged(keep, *recorded[keep])} || {report}")
     lines += [
-        "else",
-        f"  printf 'SKIPPED: kept file missing or changed: %s\\n' {kept} >&2",
         "  skipped=$((skipped + 1))",
         "fi",
         "",
     ]
     return lines
+
+
+@dataclass
+class FilterTally:
+    """What the filter rules did to the groups (#108), for the header."""
+
+    rule_counts: list[int]
+    too_few_left: int = 0
+    no_protected_copy: int = 0
+    all_protected: int = 0
+
+
+Row = tuple[str, int, int]
+
+
+def filtered_groups(groups: dict[str, list[Row]], classifier: Classifier,
+                    protect_mode: bool, tally: FilterTally,
+                    ) -> list[tuple[str, list[Row], list[str] | None]]:
+    """The groups that the removal script acts on, after the rules (#108).
+
+    Each item is (md5sum, rows, protected). An excluded file (`-`) leaves its
+    group, and a group with fewer than two files left is dropped.
+
+    `protected` is None when no rule is a P rule: the keep rule of #87 then
+    applies (owner, 2026-12-06). Otherwise it is the list of protected files,
+    and a group is dropped when it has none, or when every file is protected.
+    """
+    out: list[tuple[str, list[Row], list[str] | None]] = []
+    for md5sum, rows in groups.items():
+        kinds = {row[0]: classifier.kind(row[0]) for row in rows}
+        left = [row for row in rows if kinds[row[0]] != EXCLUDE]
+        if len(left) < 2:
+            if len(left) < len(rows):
+                tally.too_few_left += 1
+            continue
+        rows = left
+        if not protect_mode:
+            out.append((md5sum, rows, None))
+            continue
+        protected = [row[0] for row in rows if kinds[row[0]] == PROTECT]
+        if not protected:
+            tally.no_protected_copy += 1
+        elif len(protected) == len(rows):
+            tally.all_protected += 1
+        else:
+            out.append((md5sum, rows, protected))
+    return out
 
 
 # `unchanged PATH SIZE MTIME_MS` succeeds only if PATH is a regular file, not a
@@ -269,7 +333,7 @@ def script_closing(tally: ScriptTally) -> list[str]:
     (#90, #100).
     """
     return [
-        f"# groups: {tally.groups}, files kept: {tally.groups}, "
+        f"# groups: {tally.groups}, files kept: {tally.kept}, "
         f"files to remove: {tally.to_remove}, "
         f"bytes freed: {tally.bytes_freed}",
         'if [ "$skipped" -ne 0 ]; then',

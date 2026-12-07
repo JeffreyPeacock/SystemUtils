@@ -17,7 +17,8 @@ filemanager - index files by MD5 checksum and report duplicates across filesyste
 filemanager [--version] [--help]
 filemanager action [path] [--db-path path] [--threads n] [--min-size bytes]
     [--prefix prefix] [--exclude-prefix list] [--min-duplicates n]
-    [--keep-path-prefix list] [--removed-log file] [--dirA path] [--dirB path]
+    [--keep-path-prefix list] [--filter rule] [--exclude pattern] [--include
+    pattern] [--filter-from file] [--removed-log file] [--dirA path] [--dirB path]
     [--regex] [--dry-run] [--prune-missing-dirs]
 ```
 
@@ -122,9 +123,10 @@ require *path*. The six actions that compare checksums, which are **scan**,
   other copy. The whole of standard output is the script, so redirect it to a file, read
   the **KEEP** lines, and then run it. The run header and every other line that is not a
   command start with **#**. **--keep-path-prefix** chooses the copy to keep; see
-  **Choosing the file to keep** below. With **--prefix**, report duplicates only under
-  that prefix — and note that **--min-duplicates** is then not applied, because the two
-  are separate queries.
+  **Choosing the file to keep** below. Filter rules can protect files and leave files
+  out of every group; see **Filter rules** below. With **--prefix**, report duplicates
+  only under that prefix — and note that **--min-duplicates** is then not applied,
+  because the two are separate queries.
 
   The database can be older than the disk, so the script tests each file before it
   removes anything. A file passes only if it is still a regular file, not a symbolic
@@ -295,7 +297,25 @@ require *path*. The six actions that compare checksums, which are **scan**,
   whose name contains a comma cannot be given. The match is on whole path components, so
   **/mnt/a/01** does not match **/mnt/a/010**, and a trailing **/** makes no difference.
   Without it, a warning goes to standard error and into the script, and the default rule
-  chooses.
+  chooses. A filter rule given with it exits 1; use a **P** rule instead.
+
+- **--filter** *rule*
+
+  **report-duplicates** only: one filter rule, in the syntax of **rsync**(1): a type,
+  one space, and a pattern. The option can be given more than once. See **Filter rules**
+  below. An unknown type or an empty pattern exits 1, and so does a filter option on any
+  other action.
+
+- **--exclude** *pattern*\
+  **--include** *pattern*
+
+  The same as **--filter** with the rule `- pattern` or `+ pattern`.
+
+- **--filter-from** *file*
+
+  Read one rule per line from *file*. A blank line and a line that starts with **#** are
+  not rules. The rules keep their place among the other filter options. A file that
+  cannot be read exits 1.
 
 - **--dirA** *path*\
   **--dirB** *path*
@@ -597,6 +617,60 @@ With a list of prefixes, the first prefix in the list that holds a file of the g
 decides, and the later prefixes are not used for that group. For example,
 **--keep-path-prefix /mnt/organized,/mnt/backup** keeps the copy under
 **/mnt/organized** when there is one, and otherwise a copy under **/mnt/backup**.
+
+### Filter rules
+
+A rule is a type, one space, and a pattern. The rules are tested in the order given, and
+the first rule that matches a file, or a directory above the file, decides:
+
+- **-** *pattern*
+
+  The file is in no group. It is never removed, and it does not count as a copy.
+
+- **+** *pattern*
+
+  The file is treated normally.
+
+- **P** *pattern*
+
+  The file is protected: it is never removed, and it is a kept copy.
+
+- **R** *pattern*
+
+  The file can be removed.
+
+A file that no rule matches is treated normally. Unlike **rsync**(1), the order of the
+rules decides, not the depth of the directory, so a rule on a directory wins over a
+later rule on a directory below it.
+
+If any rule is a **P** rule, each group keeps every protected file and removes the other
+files. A group with no protected file removes nothing, and so does a group in which
+every file is protected. If no rule is a **P** rule, the default rule above chooses the
+file to keep. If one protected file fails the test before removal, nothing in its group
+is removed.
+
+Patterns are matched against the recorded path, with the rules of **rsync**(1): **\***
+and **?** match inside one name, **\*\*** matches across **/**, and **\[...\]** is a
+character class. A leading **/** anchors the pattern at the root of the file system. Any
+other pattern matches the end of the path, at a name boundary, so a pattern with no
+**/** matches one name at any depth. A trailing **/** matches a directory only, so
+**VIDEO_TS/** does not match **VIDEO_TS2**. Matching is case-sensitive.
+
+The script header lists each rule with the number of recorded files it decides, so a
+rule with a typing error shows 0. It also gives the number of groups that had no
+protected copy and the number in which every file was protected.
+
+For example, this rules file keeps the disc folder **/mnt/a/Video/Disc** complete,
+removes each file of a second copy that has a protected copy, and protects every DVD and
+Blu-ray folder, whose **.IFO** and **.BUP** files are identical by design:
+
+```
+P /mnt/a/Video/Disc/
+R /mnt/b/Video/REVIEW/Disc2/
+P VIDEO_TS/
+P VIDEO_RM/
+P BDMV/
+```
 
 ### Choosing between scan and verify-db
 
