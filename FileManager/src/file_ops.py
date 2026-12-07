@@ -100,6 +100,20 @@ class ScanTally:
         # kind (#74). Not a failure -- nothing that belongs in the index was
         # missed -- so they do not change the exit status.
         self.not_regular = SkippedEntries()
+        # #123: why the scan stopped early (a run_control STOP_* value) and
+        # the words for it; the last file it took, in walk order; and where
+        # this scan resumed, if it did.
+        self.stopped = None
+        self.stop_description = None
+        self.last_taken = None
+        self.resumed_after = None
+
+    def note_stop(self, control):
+        """Record that `control` stopped the scan, once."""
+        with self._lock:
+            if self.stopped is None:
+                self.stopped = control.reason
+                self.stop_description = control.describe()
 
     def record_hashed(self):
         with self._lock:
@@ -135,10 +149,21 @@ class ScanTally:
 
     def summary_lines(self):
         """The report a human or a log reader sees, newest fact last."""
+        state = (f"scan {self.stop_description}" if self.stopped
+                 else "scan complete")
         lines = [
-            f"scan complete: {self.hashed} hashed, "
+            f"{state}: {self.hashed} hashed, "
             f"{self.skipped} skipped unchanged, {self.failed} failed"
         ]
+        if self.resumed_after is not None:
+            lines.append(
+                f"resumed after {display_path(self.resumed_after)}; a file "
+                f"added before that point is found by the next full pass")
+        if self.stopped:
+            where = (display_path(self.last_taken) if self.last_taken
+                     else "the start of the walk")
+            lines.append(f"the next scan of the same paths continues after "
+                         f"{where}")
         if self.min_size > 0:
             lines.append(
                 f"skipped {self.below_min_size} below min size "
@@ -185,13 +210,17 @@ class ScanTally:
         return lines
 
 
-def scan(path, db_path, num_threads, tally=None):
+def scan(path, db_path, num_threads, tally=None, control=None,
+         resume_after=None):
     """Scan one directory or file, recording outcomes into `tally`.
 
     Returns:
         ScanTally: the tally passed in, or a fresh one. Callers must read
             `tally.failed` -- a scan that could not read part of the tree
             returns normally, and the exit status is the caller's job (#57).
+
+    `control` and `resume_after` are #123: the scan stops when `control`
+    says so, and a directory walk starts after `resume_after`.
     """
     tally = tally if tally is not None else ScanTally()
     # lstat, not isdir/isfile: those follow a symlink, and a symlink is never
@@ -201,9 +230,13 @@ def scan(path, db_path, num_threads, tally=None):
     except OSError:
         mode = None
     if mode is not None and stat.S_ISDIR(mode):
-        scan_dir(path, db_path, num_threads, tally)
+        scan_dir(path, db_path, num_threads, tally, control, resume_after)
     elif mode is not None and stat.S_ISREG(mode):
+        if control is not None and control.reason:
+            tally.note_stop(control)
+            return tally
         scan_file(path, db_path, tally)
+        tally.last_taken = path
     elif mode is None:
         # Not a warning. A path given on the command line that is neither a
         # file nor a directory means the scan did not cover what it was asked
@@ -235,9 +268,21 @@ def scan_file(path, db_path, tally=None):
     _scan_one(path, db_path, tally)
     return tally
 
-def scan_dir(path, db_path, num_threads, tally=None):
+def scan_dir(path, db_path, num_threads, tally=None, control=None,
+             resume_after=None):
+    """Scan the tree under `path`, with one producer walking it and
+    `num_threads` workers reading the files.
+
+    With `control` (#123), the scan stops when it says so: the producer puts
+    no more paths, and a worker that takes a path after the stop leaves it
+    unread. A worker takes a path and decides whether to read it under one
+    lock, so the files read are always a run from the start of the walk
+    order with no gap, and `tally.last_taken` is the last of them. The next
+    scan resumes after that path.
+    """
     tally = tally if tally is not None else ScanTally()
     file_queue = Queue(maxsize=SCAN_QUEUE_MAXSIZE)
+    take_lock = threading.Lock()
 
     def producer():
         # Only regular files reach the queue; every other entry is counted
@@ -250,7 +295,11 @@ def scan_dir(path, db_path, num_threads, tally=None):
         # report it as complete -- so the stopped walk is also recorded as a
         # failure, which makes `scan` exit 3 (#57).
         try:
-            for file_path in walk_regular_files(path, tally.not_regular):
+            for file_path in walk_regular_files(path, tally.not_regular,
+                                                resume_after):
+                if control is not None and control.reason:
+                    tally.note_stop(control)
+                    break
                 file_queue.put(file_path)
                 logging.debug(f"Found file: {file_path}")
         except Exception as e:
@@ -262,12 +311,22 @@ def scan_dir(path, db_path, num_threads, tally=None):
 
     def consumer():
         while True:
-            file_path = file_queue.get()
+            with take_lock:
+                file_path = file_queue.get()
+                take = file_path != "" and (control is None
+                                            or not control.reason)
+                if take:
+                    tally.last_taken = file_path
             if file_path == "":
                 logging.debug(f"Consumer {threading.current_thread().name} exiting")
                 file_queue.task_done()  # Mark the stop signal as done
                 # DO NOT DO THIS:  file_queue.put("")  # Signal the next consumer to stop
                 break
+            if not take:
+                # Taken after the stop: left unread, and after last_taken.
+                tally.note_stop(control)
+                file_queue.task_done()
+                continue
             try:
                 _scan_one(file_path, db_path, tally)
             finally:

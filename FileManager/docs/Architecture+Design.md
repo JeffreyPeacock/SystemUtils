@@ -1702,3 +1702,53 @@ the database.
 
 **Related issues:** #122, #121, #119
 
+---
+
+## scan stops at a time budget and resumes its walk (#123)
+
+**Problem.** A scan walks every directory even when no file changed: the skip
+check saves the hash, not the walk. A walk of about 21 million files takes more
+than 40 minutes before any hash, and a first scan of a large tree takes days.
+A scan stopped from outside began its walk again at the top.
+
+**Decision.** `scan --max-runtime`, with the stop rules of #122, and a
+checkpoint that the next scan of the same paths resumes from.
+
+- The walk is in a fixed order: in each directory, the files by name, then
+  the subdirectories by name. `walk_key` gives each path its place in that
+  order, so a stored path means the same place on the next run.
+- A worker takes a path from the queue and decides whether to read it under
+  one lock. The queue is in walk order, so the files read are a run from the
+  start of the walk with no gap, and the last file taken is the checkpoint.
+  Without the lock, a worker could take a file, another could take and read
+  the next one, and the first could then drop its file after the stop: a gap
+  that no checkpoint can describe. A file taken after the stop is left
+  unread, so a stop does not wait for the queue, which holds up to 68,759
+  paths, to drain.
+- The producer also stops walking, so a stopped scan does not walk the rest
+  of the tree only to leave it unread.
+- The checkpoint is a row of `scan_state`, keyed by the exact comma-separated
+  list of paths: the index of the path being walked and the last file taken.
+  A scan given another list starts at the top. A scan that reaches the end of
+  the last path deletes the row, so the next scan starts again at the top.
+- A resumed walk does not enter a directory whose whole subtree comes before
+  the checkpoint, so the walk to the resume point lists only the directories
+  on its path.
+- Exit 6, as for `verify-db`. A failure (3) wins.
+
+**The limits.** A file created before the resume point is found by the next
+full pass, and the summary says so. The producer checks the stop once per
+file, so a long walk through directories with no regular file does not stop
+until it reaches one. `scan` has no whole-tree step: the deletion of a row
+below `--min-size` happens per file, so a stopped scan deletes no row of a
+file it did not reach.
+
+**What was ruled out.**
+
+- *Draining the queue on a stop.* Up to 68,759 queued paths could take hours
+  to hash on a first scan.
+- *A checkpoint per worker.* Workers finish out of order, so the furthest
+  file finished says nothing about the files before it.
+
+**Related issues:** #123, #122, #119, #67
+

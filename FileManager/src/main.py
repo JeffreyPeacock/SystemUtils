@@ -8,12 +8,14 @@ sys.path.append(
 )
 
 import datetime
+import time
 import io
 import logging
 import argparse
 from collections.abc import Callable
 from src.db import (
-    AuditCounts, count_below_min_size,
+    AuditCounts, clear_scan_checkpoint, count_below_min_size,
+    save_scan_checkpoint, scan_checkpoint,
     initialize_db, audit_db, find_duplicate_groups, get_file_info,
     get_md5_by_path, iter_recorded_checksums, scan_and_report_unique_files,
     remove_record_by_path, remove_records_by_regex,
@@ -116,7 +118,7 @@ def usage():
                             directory, cannot be written to create the
                             database, or cannot be checked. Nothing was read
                             or recorded. The message names the directory.
-        6                   verify-db stopped before it read its whole scope:
+        6                   scan or verify-db stopped before it read its whole scope:
                             its --max-runtime ended, or SIGTERM or SIGINT
                             stopped it. What it read is recorded, and the next
                             run continues with the oldest work. 4 and 3 win
@@ -164,13 +166,16 @@ def usage():
                             audit-db only: also remove rows whose parent directory
                             is gone. Off by default, because that is what an
                             unmounted volume looks like.
-        --max-runtime       verify-db only: a time budget such as 5h, 90m,
+        --max-runtime       scan and verify-db: a time budget such as 5h, 90m,
                             1h30m or 45s. When it ends, the run takes no new
                             file, finishes the files it is reading, records
                             them and exits 6. Rows are read oldest work first:
                             rows whose last verify failed, then rows never
                             verified, then the oldest match. SIGTERM and SIGINT
                             stop a verify the same way, with or without it.
+                            A scan that stops records where its walk stopped,
+                            and the next scan of the same paths continues
+                            there; the walk is in sorted order.
         --removed-log       audit-db only: read the output of a removal script
                             (the `removed '<path>'` lines of rm -v) from this
                             file, or from stdin for `-`. For each path that is
@@ -319,7 +324,7 @@ EXIT_ENVIRONMENT = 5
 EXIT_PARTIAL = 6
 
 # The actions that take --max-runtime (#122).
-MAX_RUNTIME_ACTIONS = ('verify-db',)
+MAX_RUNTIME_ACTIONS = ('scan', 'verify-db')
 
 # The actions that compare checksums, and so treat every empty file as a copy
 # of every other one (#104, #105, #106). Each requires --min-size, with no
@@ -656,6 +661,36 @@ def _print_verify_summary(tally):
         print(line)
 
 
+def _scan_with_checkpoint(paths, db_path, threads, tally, control):
+    """Scan `paths` in order, from where the last scan of the same list
+    stopped (#123).
+
+    The checkpoint belongs to the exact list of paths, so a scan given other
+    paths starts at the top. A scan that stops records the path it was
+    walking and the last file it took. One that reaches the end of the last
+    path deletes the checkpoint, and the next scan starts at the top.
+    """
+    key = ','.join(paths)
+    checkpoint = scan_checkpoint(db_path, key)
+    start_index, resume_after = checkpoint if checkpoint else (0, None)
+    # Nothing was skipped when the checkpoint is the start of the first path.
+    if checkpoint and (resume_after or start_index):
+        tally.resumed_after = resume_after or paths[start_index]
+    for index in range(start_index, len(paths)):
+        tally.last_taken = None
+        scan(paths[index], db_path, threads, tally, control,
+             resume_after if index == start_index else None)
+        if tally.stopped:
+            # Nothing taken: resume where this path's walk began.
+            last = tally.last_taken or (resume_after if index == start_index
+                                        else None)
+            save_scan_checkpoint(db_path, key, index, last,
+                                 int(time.time() * 1000))
+            tally.last_taken = last
+            return
+    clear_scan_checkpoint(db_path, key)
+
+
 def _print_scan_summary(tally):
     """Print the scan's counts to stdout, where a log reader will find them.
 
@@ -774,7 +809,7 @@ def main():
     )
     parser.add_argument(
         '--max-runtime',
-        help='verify-db only: stop after this long, such as 5h or 90m'
+        help='scan and verify-db: stop after this long, such as 5h or 90m'
     )
     parser.add_argument(
         '--removed-log',
@@ -906,15 +941,18 @@ def main():
     initialize_db(db_path)
 
     if args.action == 'scan':
-        paths = args.path.split(',') if args.path else []
+        paths = [path.strip() for path in args.path.split(',')] if args.path else []
         # One tally across every path in the comma-separated list: the caller
         # asked for one scan, so one answer about whether it was complete.
         tally = ScanTally(min_size)
-        for path in paths:
-            scan(path.strip(), db_path, args.threads, tally)
+        control = RunControl(max_runtime)
+        with stop_on_signals(control):
+            _scan_with_checkpoint(paths, db_path, args.threads, tally, control)
         _print_scan_summary(tally)
         if tally.failed:
             return EXIT_INCOMPLETE
+        if tally.stopped:
+            return EXIT_PARTIAL
     elif args.action == 'check-file':
         # A path that is not a regular file is an invalid argument (#74).
         if not check_file(args.path, db_path, min_size):

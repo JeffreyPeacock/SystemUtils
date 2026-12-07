@@ -98,7 +98,23 @@ class SkippedEntries:
         return f"skipped {total} not regular file(s), not read: {kinds}"
 
 
-def walk_regular_files(top: str, skipped: SkippedEntries) -> Iterator[str]:
+def walk_key(top: str, path: str) -> list[tuple[int, str]] | None:
+    """The place of `path` in the order of `walk_regular_files(top)` (#123).
+
+    The walk lists the files of a directory, by name, before its
+    subdirectories, by name. So the key of a path below `top` is one
+    (1, name) per directory and (0, name) for the file, and the walk yields
+    paths in increasing key order. None when `path` is not below `top`.
+    """
+    relative = os.path.relpath(path, top)
+    if relative == os.curdir or relative.split(os.sep)[0] == os.pardir:
+        return None
+    parts = relative.split(os.sep)
+    return [(1, name) for name in parts[:-1]] + [(0, parts[-1])]
+
+
+def walk_regular_files(top: str, skipped: SkippedEntries,
+                       resume_after: str | None = None) -> Iterator[str]:
     """Yield every regular file under `top`, never following a symlink.
 
     Every other entry is passed to `skipped.record` -- including a symlink to a
@@ -108,14 +124,32 @@ def walk_regular_files(top: str, skipped: SkippedEntries) -> Iterator[str]:
     A path whose `lstat` fails is still yielded. The walk cannot classify it,
     so the caller tries it and reports the error as a failure; dropping it
     here would turn "could not check" into "not there".
+
+    The order is stable (#123): in each directory, the files by name, then
+    the subdirectories by name. With `resume_after`, the walk yields only the
+    files after that path in this order, and it does not enter a directory
+    whose whole subtree comes before it. A `resume_after` that is not below
+    `top` is not used.
     """
+    after = walk_key(top, resume_after) if resume_after else None
     for root, dirs, files in os.walk(top):
+        dirs.sort()
+        if after is not None:
+            here = walk_key(top, os.path.join(root, '_'))
+            depth = 0 if here is None else len(here) - 1
+            prefix = [] if here is None else here[:-1]
+            dirs[:] = [name for name in dirs
+                       if not prefix + [(1, name)] < after[:depth + 1]]
         for name in dirs:
             path = os.path.join(root, name)
             if os.path.islink(path):
                 skipped.record(path, "symlink")
-        for name in files:
+        for name in sorted(files):
             path = os.path.join(root, name)
+            if after is not None:
+                if (walk_key(top, path) or []) <= after:
+                    continue
+                after = None
             try:
                 st = os.lstat(path)
             except OSError:
