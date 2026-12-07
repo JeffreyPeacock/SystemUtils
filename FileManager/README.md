@@ -158,7 +158,7 @@ $ mv $'/data/dir\x82' /data/dir-renamed
 | 3 | it completed but **could not read part of the tree** |
 | 4 | `verify-db` found a file whose contents no longer match its stored checksum |
 | 5 | the database's directory is missing, is not a directory, cannot be written to create the database, or cannot be checked. Nothing was read or recorded |
-| 6 | `verify-db` stopped before it read its whole scope, at `--max-runtime` or on SIGTERM or SIGINT; the next run continues with the oldest work (#122) |
+| 6 | `scan` or `verify-db` stopped before it read its whole scope, at `--max-runtime` or on SIGTERM or SIGINT; the next verify continues with the oldest work (#122), the next scan of the same paths after the last file it read (#123) |
 
 **The database's directory is never created for you.** Where the index lives is
 an operational decision, so `mkdir -p /var/lib/filemanager` comes first. A run

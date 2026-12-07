@@ -512,6 +512,61 @@ def verify_state_of(db_path, path):
     return with_connection(db_path, work, description="read verify state")
 
 
+# Where a scan that stopped early resumes (#123), one row per exact list of
+# scan paths: a scan given other paths does not use it. `top_index` is the
+# position in that list of the path being walked, and `last_path` the last file
+# taken there, or NULL for its start. A complete pass deletes the row. Like
+# `verify_state`, it is created by the first action that writes it, not by
+# `initialize_db`.
+SCAN_STATE_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS scan_state (
+        paths TEXT PRIMARY KEY,
+        top_index INTEGER NOT NULL,
+        last_path TEXT,
+        updated INTEGER NOT NULL
+    )
+"""
+
+
+def _table_exists(conn, name):
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                        "AND name = ?", (name,)).fetchone() is not None
+
+
+def scan_checkpoint(db_path, paths):
+    """(top_index, last_path) where the scan of `paths` resumes, or None."""
+    def work(conn):
+        if not _table_exists(conn, 'scan_state'):
+            return None
+        return conn.execute(
+            "SELECT top_index, last_path FROM scan_state WHERE paths = ?",
+            (paths,)).fetchone()
+    return with_connection(db_path, work, description="read scan checkpoint")
+
+
+def save_scan_checkpoint(db_path, paths, top_index, last_path, when_ms):
+    """Record where the scan of `paths` stopped (#123)."""
+    def work(conn):
+        conn.execute(SCAN_STATE_SCHEMA)
+        conn.execute(
+            "INSERT INTO scan_state (paths, top_index, last_path, updated) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(paths) DO UPDATE SET "
+            "top_index = excluded.top_index, last_path = excluded.last_path, "
+            "updated = excluded.updated",
+            (paths, top_index, last_path, when_ms))
+    with_connection(db_path, work, commit=True,
+                    description="save scan checkpoint")
+
+
+def clear_scan_checkpoint(db_path, paths):
+    """Forget the checkpoint of `paths`: the walk reached its end."""
+    def work(conn):
+        if _table_exists(conn, 'scan_state'):
+            conn.execute("DELETE FROM scan_state WHERE paths = ?", (paths,))
+    with_connection(db_path, work, commit=True,
+                    description="clear scan checkpoint")
+
+
 def store_file_info(db_path, path, hashed):
     """
     Store or update the information of a file in the database.

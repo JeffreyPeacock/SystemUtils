@@ -106,6 +106,17 @@ require *path*. The six actions that compare checksums, which are **scan**,
   tree below the floor. With a floor above 0, a line follows the counts: `skipped N
   below min size (M bytes), not read; removed N row(s) below min size`.
 
+  The walk is in a fixed order: in each directory, the files by name, then the
+  subdirectories by name. With **--max-runtime**, or on SIGTERM or SIGINT, the scan
+  takes no new file, finishes the files it is reading, records where the walk stopped
+  and exits 6. The files it read are always a run from the start of the walk, with no
+  gap. The next scan of the same comma-separated list continues after the last file it
+  read, and does not enter a directory that comes wholly before it. A scan given a
+  different list starts at the top. When a scan reaches the end of the last path, the
+  next one starts at the top. A file added before the resume point is found by the next
+  full pass, and the summary says so. A scan that stops early deletes no row of a file
+  it did not reach.
+
 - **check-file** *path*
 
   Hash one file and print any recorded paths holding the same checksum. Does not record
@@ -296,9 +307,9 @@ require *path*. The six actions that compare checksums, which are **scan**,
 
 - **--max-runtime** *duration*
 
-  **verify-db** only: a time budget, as hours, minutes and seconds in that order, such
-  as **5h**, **90m**, **1h30m** or **45s**. A bare number exits 1, and so does the
-  option on any other action.
+  **scan** and **verify-db** only: a time budget, as hours, minutes and seconds in that
+  order, such as **5h**, **90m**, **1h30m** or **45s**. A bare number exits 1, and so
+  does the option on any other action.
 
 - **--removed-log** *file*
 
@@ -406,10 +417,11 @@ An invalid invocation exits non-zero, so a caller under `set -e` stops.
 
 - **6**
 
-  **verify-db** stopped before it read its whole scope: its **--max-runtime** ended, or
-  SIGTERM or SIGINT stopped it. Every file it read is recorded, and the next run
-  continues with the oldest work. Not 0, because a partial run is not a pass, and not 3,
-  because every file it took was read. 4 and 3 win over 6.
+  **scan** or **verify-db** stopped before it read its whole scope: its
+  **--max-runtime** ended, or SIGTERM or SIGINT stopped it. Every file it read is
+  recorded, and the next run continues: a verify with the oldest work, a scan after the
+  last file it read. Not 0, because a partial run is not a pass, and not 3, because
+  every file it took was read. 4 and 3 win over 6.
 
 ## OUTPUT
 
