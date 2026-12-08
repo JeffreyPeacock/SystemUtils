@@ -327,15 +327,17 @@ above.
 .B Never writes a recorded checksum, size or time:
 a verify that repaired the baseline on a mismatch would destroy the only
 evidence of corruption and would pass on its second run.
-The one thing it writes is the verify state, in a table of its own: for each
-row it read, the time and the outcome.
+The one thing it writes is the
+.I last_verified
+column of each row it read: the time when the checksum matched, and empty
+(NULL) for a mismatch or a file it could not read.
 A
 .B scan
 or
 .B audit\-db
-that rewrites a row clears the row's state, because its new checksum was never
-verified, and an action that removes a row removes its state.
-A database that was never verified has no such table until the first
+that rewrites a row empties the column, because its new checksum was never
+verified.
+A database that was never verified has no such column until the first
 .BR verify\-db .
 Three outcomes, never two \(em matched, mismatched, could not read \(em and an
 unreadable file is
@@ -349,8 +351,10 @@ Scope a long run with
 .BR \-\-prefix ;
 verifying millions of recorded files takes hours.
 .IP
-The rows are read oldest work first: rows whose last verify did not match,
-oldest first; then rows never verified, by path; then the oldest matches.
+The rows are read oldest work first: rows not verified, in the order they
+were recorded; then the oldest matches.
+A row whose last read failed is not verified, so it comes before the rows that
+were never read.
 A run reads each row at most once.
 So repeated runs with
 .B \-\-max\-runtime
@@ -378,8 +382,10 @@ For each directory at
 .B \-\-depth
 (default 1), or for
 .B \-\-prefix
-as one group: the rows, the bytes, the rows never verified, the open
-mismatches and unreadable files, and the oldest and newest match.
+as one group: the rows, the bytes, the rows not verified, and the oldest and
+newest match.
+A row is not verified when it was never read, when its last read did not match
+or could not read the file, or when it changed after the read.
 A total line follows, and it equals the rows and the bytes of the database in
 scope.
 Then each list of scan paths, with the time of its last complete walk and,
@@ -985,7 +991,8 @@ source : zipapp bundle
 .EE
 .
 .SH DATABASE
-One table, created by every run that reaches an action:
+Every run that reaches an action creates the table
+.IR files :
 .PP
 .EX
 CREATE TABLE IF NOT EXISTS files (
@@ -997,9 +1004,22 @@ CREATE TABLE IF NOT EXISTS files (
 )
 .EE
 .PP
-There are no indexes beyond the implicit unique index on
-.IR path ,
-so duplicate reporting is a full table scan and group-by.
+.B verify\-db
+adds the column
+.I last_verified INTEGER
+and an index on it, and a trigger that empties the column when a row's
+checksum, size, time or path changes.
+.B scan
+records a stopped walk in the table
+.IR scan_state ,
+and
+.B scan
+and
+.B verify\-db
+record each run in the table
+.IR runs .
+Each is created by the first action that writes it.
+Duplicate reporting uses no index, so it is a full table scan and group-by.
 .PP
 .B Any change to how last_modified is stored or compared invalidates every
 .B existing database

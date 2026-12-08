@@ -290,68 +290,70 @@ def iter_recorded_checksums(db_path, prefix=None, page_size=VERIFY_PAGE_SIZE):
         after = page[-1][0]
 
 
-# The outcomes `verify-db` records for a row (#121). Only VERIFY_MATCHED counts
-# as verified: a mismatch or an unreadable file stays first in line (#122).
+# The outcomes of reading one row in `verify-db`. Only VERIFY_MATCHED is
+# recorded as verified (#121).
 VERIFY_MATCHED = 'matched'
 VERIFY_MISMATCHED = 'mismatched'
 VERIFY_UNREADABLE = 'unreadable'
-VERIFY_OUTCOMES = (VERIFY_MATCHED, VERIFY_MISMATCHED, VERIFY_UNREADABLE)
 
-# The verify state is a table of its own, written only by `verify-db` (#121).
-# The `files` table is the baseline that a verify tests, and a verify never
-# writes it: a verify that repaired a stored checksum would destroy the
-# evidence and pass on its second run (#50).
+# The verify state is one column of `files` (#121): `last_verified`, the time
+# in ms since the epoch of the last read whose checksum matched the stored
+# one. NULL means not verified: never read, the last read did not match or
+# could not read the file, or the row changed after the read. State about a
+# file belongs in the file's row (owner decision, 2026-12-07).
 #
-# The triggers keep the state true when another action changes `files`. A row
-# that `scan` or `audit-db` rewrites has a new checksum that was never
-# verified, and a row that any action removes has nothing left to verify. The
-# triggers are in the schema, so every writer obeys them, including the ones
-# written later. A database whose `verify_state` table does not exist yet has
-# no state to clear, and `verify-db` creates the table and the triggers
-# together before its first write.
-VERIFY_STATE_SCHEMA = (
-    f"""
-    CREATE TABLE IF NOT EXISTS verify_state (
-        path TEXT PRIMARY KEY,
-        last_verified INTEGER NOT NULL,
-        last_result TEXT NOT NULL CHECK (last_result IN
-            ({", ".join(repr(o) for o in VERIFY_OUTCOMES)}))
-    )
-    """,
+# The column is not part of the baseline that a verify tests. A verify never
+# writes `md5sum`, `size`, `last_modified` or `path`: a verify that repaired a
+# stored checksum would destroy the evidence and pass on its second run (#50).
+#
+# `verify-db` adds the column, the trigger and the index before its first
+# write, and `initialize_db` does not: every action runs `initialize_db`, and
+# a report run on a database that its user can read but not write must still
+# work. A database without the column reads as "no row was ever verified".
+#
+# The trigger keeps the state true when another action rewrites a row: the new
+# checksum was never verified. It is in the schema, so every writer obeys it,
+# including an older bundle and any writer added later. `store_file_info`
+# cannot clear the column itself, because the column does not exist until the
+# first verify.
+#
+# The index orders the work of #122. It holds `last_verified` and the row id
+# only, and the row id is the tie-break, so the path is not stored again.
+LAST_VERIFIED_SCHEMA = (
+    "ALTER TABLE files ADD COLUMN last_verified INTEGER",
     """
-    CREATE TRIGGER IF NOT EXISTS verify_state_on_delete AFTER DELETE ON files
-    BEGIN
-        DELETE FROM verify_state WHERE path = OLD.path;
-    END
-    """,
-    # The order of #122: by outcome, then oldest first, then path.
-    """
-    CREATE INDEX IF NOT EXISTS verify_state_order
-    ON verify_state (last_result, last_verified, path)
-    """,
-    """
-    CREATE TRIGGER IF NOT EXISTS verify_state_on_change
+    CREATE TRIGGER IF NOT EXISTS last_verified_on_change
     AFTER UPDATE OF md5sum, size, last_modified, path ON files
     BEGIN
-        DELETE FROM verify_state WHERE path = OLD.path OR path = NEW.path;
+        UPDATE files SET last_verified = NULL WHERE id = NEW.id;
     END
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS files_last_verified
+    ON files (last_verified)
     """,
 )
 
 
-def ensure_verify_state(db_path):
-    """Create the verify state table and its triggers if they are missing.
+def _has_last_verified(conn):
+    """Whether `files` has the `last_verified` column."""
+    return any(column[1] == 'last_verified' for column in
+               conn.execute("PRAGMA table_info(files)"))
 
-    Called by `verify-db` before it writes, and not by `initialize_db`: every
-    action runs `initialize_db`, and a report run on a database that its user
-    can read but not write must still work. A database with no state table
-    reads as "no row was ever verified" (#121).
+
+def ensure_verify_state(db_path):
+    """Add the `last_verified` column, its trigger and its index if they are
+    missing (#121).
+
+    Called by `verify-db` before it writes, and not by `initialize_db`.
     """
     def work(conn):
-        for statement in VERIFY_STATE_SCHEMA:
+        if _has_last_verified(conn):
+            return
+        for statement in LAST_VERIFIED_SCHEMA:
             conn.execute(statement)
     with_connection(db_path, work, commit=True,
-                    description="create the verify state table")
+                    description="add the last_verified column")
 
 
 def record_verify_results(db_path, results):
@@ -362,75 +364,59 @@ def record_verify_results(db_path, results):
         results: (path, the checksum that was verified, outcome, time in ms
             since the epoch) tuples.
 
-    A row is written only if `files` still holds that path with that checksum.
-    A scan that rehashed the file while it was being verified has already
-    cleared the state through the trigger, and the verify must not record a
-    pass for a checksum it did not read. A row removed in the meantime gets no
-    state either.
+    A match sets `last_verified` to the time. Any other outcome sets it to
+    NULL: the row is not verified, even if an earlier read matched.
 
-    The baseline columns of `files` are not written here.
+    A row is written only if `files` still holds that path with the checksum
+    that was verified. A scan that rehashed the file while it was being
+    verified has already cleared the column through the trigger, and the
+    verify must not record a pass for a checksum it did not read.
+
+    Only `last_verified` is written. The baseline columns are not.
     """
-    rows = [(path, when, outcome, path, md5)
-            for path, md5, outcome, when in results if path is not None]
-    if not rows:
-        return
+    rows = [(when if outcome == VERIFY_MATCHED else None, path, md5)
+            for path, md5, outcome, when in results]
 
     def work(conn):
         conn.executemany(
-            """
-            INSERT INTO verify_state (path, last_verified, last_result)
-            SELECT ?, ?, ?
-            WHERE EXISTS (SELECT 1 FROM files WHERE path = ? AND md5sum IS ?)
-            ON CONFLICT(path) DO UPDATE SET
-                last_verified = excluded.last_verified,
-                last_result = excluded.last_result
-            """,
+            "UPDATE files SET last_verified = ? "
+            "WHERE path = ? AND md5sum IS ?",
             rows,
         )
     with_connection(db_path, work, commit=True,
                     description=f"record {len(rows)} verify result(s)")
 
 
-def _prefix_clause(prefix, column="f.path"):
+def _prefix_clause(prefix):
     """An SQL condition for rows under `prefix`, with its parameters."""
     if not prefix:
         return "", ()
-    return f" AND {column} LIKE ?", (f"{prefix}%",)
+    return " AND path LIKE ?", (f"{prefix}%",)
 
 
-def _never_verified_page(db_path, prefix, after, limit):
-    """Rows with no verify state, by path, after the path `after`."""
+def _not_verified_page(db_path, prefix, after, limit):
+    """(id, path, md5sum) of rows not verified, by id, after the id `after`."""
     clause, params = _prefix_clause(prefix)
-    if after is not None:
-        clause += " AND f.path > ?"
-        params += (after,)
     return _read_all(
         db_path,
-        "SELECT f.path, f.md5sum FROM files f "
-        "LEFT JOIN verify_state v ON v.path = f.path "
-        "WHERE v.path IS NULL AND f.path IS NOT NULL" + clause +
-        " ORDER BY f.path LIMIT ?",
-        (*params, limit),
-        description="read a page of rows never verified",
+        "SELECT id, path, md5sum FROM files "
+        "WHERE last_verified IS NULL AND path IS NOT NULL AND id > ?"
+        + clause + " ORDER BY id LIMIT ?",
+        (after, *params, limit),
+        description="read a page of rows not verified",
     )
 
 
-def _verified_page(db_path, prefix, matched, before_ms, after, limit):
-    """Rows with verify state older than `before_ms`, oldest first, after the
-    (last_verified, path) key `after`. `matched` chooses the rows whose last
-    outcome was a match, or the others."""
+def _verified_page(db_path, prefix, before_ms, after, limit):
+    """(id, path, md5sum, last_verified) of rows verified before `before_ms`,
+    oldest first, after the (last_verified, id) key `after`."""
     clause, params = _prefix_clause(prefix)
-    if after is not None:
-        clause += " AND (v.last_verified, v.path) > (?, ?)"
-        params += after
-    outcome = "v.last_result = ?" if matched else "v.last_result != ?"
     return _read_all(
         db_path,
-        "SELECT v.path, f.md5sum, v.last_verified FROM verify_state v "
-        "JOIN files f ON f.path = v.path "
-        f"WHERE {outcome} AND v.last_verified < ?" + clause +
-        " ORDER BY v.last_verified, v.path LIMIT ?",
-        (VERIFY_MATCHED, before_ms, *params, limit),
+        "SELECT id, path, md5sum, last_verified FROM files "
+        "WHERE last_verified < ? AND (last_verified, id) > (?, ?)"
+        + clause + " ORDER BY last_verified, id LIMIT ?",
+        (before_ms, *after, *params, limit),
         description="read a page of verified rows",
     )
 
@@ -439,15 +425,14 @@ def iter_verify_order(db_path, before_ms, prefix=None,
                       page_size=VERIFY_PAGE_SIZE):
     """Every (path, md5sum) to verify, in the order of #122, a page at a time.
 
-    1. Rows whose last verify did not match: a mismatch or an unreadable file
-       does not count as verified, and stays first in line (#121). Oldest
-       first.
-    2. Rows never verified, by path.
-    3. Rows whose last verify matched, oldest first.
+    1. Rows not verified, by row id. This puts the rows whose last read
+       failed before the rows never read: a run reads in id order, so the
+       failures are behind the point where the last run stopped.
+    2. Rows verified, oldest first, ties by row id.
 
-    Ties are broken by path. A row whose state is `before_ms` or newer is left
-    out: this run already verified it. So a row is read at most once per run,
-    although each verified row moves to the end of the order.
+    A row verified at `before_ms` or later is left out: this run already
+    verified it. A row that fails in this run is NULL again, but the run has
+    already passed it. So a row is read at most once per run.
 
     `ensure_verify_state` must have run first. Rows with a NULL path come
     before everything when no prefix is given, as in `iter_recorded_checksums`.
@@ -458,65 +443,58 @@ def iter_verify_order(db_path, before_ms, prefix=None,
             "SELECT path, md5sum FROM files WHERE path IS NULL",
             description="read recorded checksums with no path",
         )
-    for matched in (False, None, True):
-        after = None
-        while True:
-            if matched is None:
-                page = _never_verified_page(db_path, prefix, after, page_size)
-                rows = page
-            else:
-                page = _verified_page(db_path, prefix, matched, before_ms,
-                                      after, page_size)
-                rows = [(path, md5) for path, md5, _ in page]
-            yield from rows
-            if len(page) < page_size:
-                break
-            last = page[-1]
-            after = last[0] if matched is None else (last[2], last[0])
+    after_id = 0
+    while True:
+        page = _not_verified_page(db_path, prefix, after_id, page_size)
+        yield from ((path, md5) for _, path, md5 in page)
+        if len(page) < page_size:
+            break
+        after_id = page[-1][0]
+    after_key = (-1, 0)
+    while True:
+        page = _verified_page(db_path, prefix, before_ms, after_key, page_size)
+        yield from ((path, md5) for _, path, md5, _ in page)
+        if len(page) < page_size:
+            break
+        after_key = (page[-1][3], page[-1][0])
 
 
 def count_not_verified_since(db_path, since_ms, prefix=None):
     """The rows under `prefix` with no match recorded at `since_ms` or later.
 
-    After a run that started at `since_ms`, this is the work left: rows never
-    verified, rows whose last outcome was not a match, and rows verified
-    before the run (#122). `ensure_verify_state` must have run first.
+    After a run that started at `since_ms`, this is the work left: rows not
+    verified and rows verified before the run (#122). `ensure_verify_state`
+    must have run first.
     """
     clause, params = _prefix_clause(prefix)
     (count,) = _read_all(
         db_path,
-        "SELECT COUNT(*) FROM files f "
-        "LEFT JOIN verify_state v ON v.path = f.path "
-        "WHERE f.path IS NOT NULL" + clause +
-        " AND (v.path IS NULL OR v.last_result != ? OR v.last_verified < ?)",
-        (*params, VERIFY_MATCHED, since_ms),
+        "SELECT COUNT(*) FROM files WHERE path IS NOT NULL" + clause +
+        " AND (last_verified IS NULL OR last_verified < ?)",
+        (*params, since_ms),
         description="count the rows not verified since the run started",
     )[0]
     return count
 
 
-def verify_state_of(db_path, path):
-    """(last_verified, last_result) for `path`, or None when it has none.
-
-    None also when the database has no state table yet.
-    """
+def last_verified_of(db_path, path):
+    """`last_verified` for `path`: ms since the epoch, or None when the row
+    is not verified, has no row, or the database has no such column yet."""
     def work(conn):
-        exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-            "AND name = 'verify_state'").fetchone()
-        if not exists:
+        if not _has_last_verified(conn):
             return None
-        return conn.execute(
-            "SELECT last_verified, last_result FROM verify_state "
-            "WHERE path = ?", (path,)).fetchone()
-    return with_connection(db_path, work, description="read verify state")
+        row = conn.execute(
+            "SELECT last_verified FROM files WHERE path = ?",
+            (path,)).fetchone()
+        return row[0] if row else None
+    return with_connection(db_path, work, description="read last_verified")
 
 
 # Where a scan that stopped early resumes (#123), one row per exact list of
 # scan paths: a scan given other paths does not use it. `top_index` is the
 # position in that list of the path being walked, and `last_path` the last file
 # taken there, or NULL for its start. A complete pass deletes the row. Like
-# `verify_state`, it is created by the first action that writes it, not by
+# `last_verified`, it is created by the first action that writes it, not by
 # `initialize_db`.
 SCAN_STATE_SCHEMA = """
     CREATE TABLE IF NOT EXISTS scan_state (
@@ -654,18 +632,18 @@ def finish_run(db_path, run_id, ended_ms, ended_as, counts):
 
 
 def bytes_verified_since(db_path, since_ms, prefix=None):
-    """The recorded size of the rows verified at `since_ms` or later.
+    """The recorded size of the rows verified (matched) at `since_ms` or
+    later.
 
-    Called after `verify_db`, which creates the state table first.
+    Called after `verify_db`, which adds the column first.
     """
-    def work(conn):
-        clause, params = _prefix_clause(prefix)
-        (total,) = conn.execute(
-            "SELECT COALESCE(SUM(f.size), 0) FROM verify_state v "
-            "JOIN files f ON f.path = v.path WHERE v.last_verified >= ?"
-            + clause, (since_ms, *params)).fetchone()
-        return total
-    return with_connection(db_path, work, description="add up bytes verified")
+    clause, params = _prefix_clause(prefix)
+    (total,) = _read_all(
+        db_path,
+        "SELECT COALESCE(SUM(size), 0) FROM files WHERE last_verified >= ?"
+        + clause, (since_ms, *params),
+        description="add up bytes verified")[0]
+    return total
 
 
 def recent_runs(db_path, limit):
@@ -710,32 +688,29 @@ def scan_walks(db_path):
 
 
 def verify_status_page(db_path, prefix, after, limit=VERIFY_PAGE_SIZE):
-    """(path, size, last_verified, last_result) for up to `limit` rows by
-    path, after the path `after` (#124). Rows with no state, or a database
-    with no state table, give None for the last two."""
+    """(path, size, last_verified) for up to `limit` rows by path, after the
+    path `after` (#124). A row not verified, or a database without the
+    column, gives None for `last_verified`."""
     def work(conn):
         clause, params = _prefix_clause(prefix)
         if after is not None:
-            clause += " AND f.path > ?"
+            clause += " AND path > ?"
             params += (after,)
-        if _table_exists(conn, 'verify_state'):
-            sql = ("SELECT f.path, f.size, v.last_verified, v.last_result "
-                   "FROM files f LEFT JOIN verify_state v ON v.path = f.path")
-        else:
-            sql = "SELECT f.path, f.size, NULL, NULL FROM files f"
+        verified = ("last_verified" if _has_last_verified(conn) else "NULL")
         return conn.execute(
-            sql + " WHERE f.path IS NOT NULL" + clause +
-            " ORDER BY f.path LIMIT ?", (*params, limit)).fetchall()
+            f"SELECT path, size, {verified} FROM files"
+            " WHERE path IS NOT NULL" + clause +
+            " ORDER BY path LIMIT ?", (*params, limit)).fetchall()
     return with_connection(db_path, work,
                            description="read a page of verify status")
 
 
 def iter_verify_status(db_path, prefix=None, page_size=VERIFY_PAGE_SIZE):
-    """Every row's (path, size, last_verified, last_result), a page at a
-    time, ordered by path. Rows with a NULL path come first, with no prefix."""
+    """Every row's (path, size, last_verified), a page at a time, ordered by
+    path. Rows with a NULL path come first, with no prefix."""
     if not prefix:
         yield from _read_all(
-            db_path, "SELECT path, size, NULL, NULL FROM files "
+            db_path, "SELECT path, size, NULL FROM files "
                      "WHERE path IS NULL",
             description="read rows with no path")
     after = None
