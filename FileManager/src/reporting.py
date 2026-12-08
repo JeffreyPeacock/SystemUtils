@@ -9,9 +9,7 @@ from queue import Queue
 # src/db.py, which owns the schema, the connection and the lock-retry loop
 # (#10). tests/test_db_owns_the_connection.py pins that.
 from src.db import (
-    VERIFY_MATCHED,
-    VERIFY_MISMATCHED,
-    VERIFY_UNREADABLE,
+    VERIFY_FAILED,
     iter_verify_status,
     recent_runs,
     scan_walks,
@@ -268,29 +266,25 @@ class _Group:
     def __init__(self):
         self.rows = 0
         self.bytes = 0
-        self.never = 0
-        self.mismatched = 0
-        self.unreadable = 0
+        self.not_yet = 0
+        self.failed = 0
         self.oldest = None
         self.newest = None
 
-    def add(self, size, when, result):
+    def add(self, size, when):
         self.rows += 1
         self.bytes += size or 0
-        if result is None:
-            self.never += 1
-        elif result == VERIFY_MISMATCHED:
-            self.mismatched += 1
-        elif result == VERIFY_UNREADABLE:
-            self.unreadable += 1
-        if result == VERIFY_MATCHED:
-            self.oldest = when if self.oldest is None else min(self.oldest,
-                                                               when)
-            self.newest = when if self.newest is None else max(self.newest,
-                                                               when)
+        if when is None:
+            self.not_yet += 1
+            return
+        if when == VERIFY_FAILED:
+            self.failed += 1
+            return
+        self.oldest = when if self.oldest is None else min(self.oldest, when)
+        self.newest = when if self.newest is None else max(self.newest, when)
 
     def merge(self, other):
-        for name in ('rows', 'bytes', 'never', 'mismatched', 'unreadable'):
+        for name in ('rows', 'bytes', 'not_yet', 'failed'):
             setattr(self, name, getattr(self, name) + getattr(other, name))
         for when in (other.oldest, other.newest):
             if when is not None:
@@ -301,9 +295,9 @@ class _Group:
 
     def line(self, name):
         return (f"  {name}: {self.rows} rows, {self.bytes} bytes, "
-                f"{self.never} never verified, {self.mismatched} mismatched, "
-                f"{self.unreadable} unreadable; oldest match "
-                f"{_when(self.oldest)}, newest match {_when(self.newest)}")
+                f"{self.not_yet} not yet verified, {self.failed} failed; "
+                f"oldest match {_when(self.oldest)}, newest match "
+                f"{_when(self.newest)}")
 
 
 def _run_line(run):
@@ -337,9 +331,9 @@ def report_verify_status(db_path, prefix=None, depth=1, runs=10):
         list[str]: the report lines.
     """
     groups = {}
-    for path, size, when, result in iter_verify_status(db_path, prefix):
+    for path, size, when in iter_verify_status(db_path, prefix):
         name = prefix if prefix else group_of(path, depth)
-        groups.setdefault(name, _Group()).add(size, when, result)
+        groups.setdefault(name, _Group()).add(size, when)
     total = _Group()
     lines = [f"verify status of {display_path(prefix) if prefix else 'every row'}"
              + ("" if prefix else f", grouped at depth {depth}") + ":"]

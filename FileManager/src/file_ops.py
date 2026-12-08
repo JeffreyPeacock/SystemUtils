@@ -10,7 +10,7 @@ from queue import Queue
 
 from src.db import (
     store_file_info, check_for_duplicates, get_file_info,
-    count_not_verified_since, count_paths_with_prefix, ensure_verify_state,
+    count_not_verified_since, count_paths_with_prefix, latest_match,
     iter_verify_order, record_verify_results,
 )
 # The module, not the name: tests/test_removal_function_names.py requires that
@@ -490,6 +490,8 @@ class VerifyTally:
         self.stop_description = None
         # #122: rows in scope with no match recorded since the run started.
         self.remaining = None
+        # The time the run counts as its start, in ms (`verify_db`).
+        self.started_ms = None
 
     def record_match(self):
         with self._lock:
@@ -586,10 +588,10 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None, control=None):
     a verify that "repaired" it would be a no-op on its second run and would
     have destroyed the only evidence of corruption on its first.
 
-    The one write is the verify state (#121): for each row read, the time and
-    the outcome go into the `verify_state` table, in batches of
-    VERIFY_STATE_BATCH rows. The results of the files finished before an
-    exception are still written.
+    The one write is the verify state (#121): the `last_verified` column of
+    each row read, the time for a match and -1 (VERIFY_FAILED) for any other
+    outcome, in batches of VERIFY_STATE_BATCH rows. The results of the files finished
+    before an exception are still written.
 
     Args:
         db_path (str): The path to the database file.
@@ -603,8 +605,9 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None, control=None):
             are cancelled, the files being read are finished and recorded,
             and `tally.stopped` says why.
 
-    The rows are read oldest work first (#122): failed rows, then rows never
-    verified, then the oldest match (`db.iter_verify_order`). Repeated runs
+    The rows are read oldest work first (#122): rows whose last read failed,
+    then rows not yet verified, then the oldest match
+    (`db.iter_verify_order`). Repeated runs
     with a time budget therefore cover every row in scope.
 
     Returns:
@@ -621,8 +624,13 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None, control=None):
         f"recorded path(s)" + (f" under {prefix}" if prefix else "")
     )
 
-    ensure_verify_state(db_path)
-    started_ms = int(time.time() * 1000)
+    # The run reads each row at most once because a row matched at or after
+    # `started_ms` is left out, and the times are whole milliseconds. So the
+    # start is after every time already recorded, even when the last run ended
+    # in this millisecond or the clock was set back, and every time this run
+    # records is at or after the start.
+    started_ms = max(int(time.time() * 1000), latest_match(db_path) + 1)
+    tally.started_ms = started_ms
     in_flight = {}
     pending = []
 
@@ -646,7 +654,8 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None, control=None):
                 logging.error(f"VERIFY failed {path}: {e}")
                 tally.record_unreadable(path, e)
                 outcome = 'unreadable'
-            pending.append((path, stored, outcome, int(time.time() * 1000)))
+            pending.append((path, stored, outcome,
+                            max(int(time.time() * 1000), started_ms)))
         if len(pending) >= VERIFY_STATE_BATCH:
             flush()
 

@@ -1,8 +1,9 @@
 """#122 -- verify-db stops at a time budget or a signal, and the next run
 continues with the oldest work.
 
-The order: rows whose last verify failed, then rows never verified (by path),
-then the oldest match. A run reads a row at most once. A run that stops early
+The order: rows whose last read failed (-1, by row id), then rows not yet
+verified (NULL, by row id), then the oldest match. A run reads a row at most
+once. A run that stops early
 exits 6, unless a mismatch (4) or an unreadable file (3) wins.
 """
 
@@ -19,8 +20,8 @@ import pytest
 
 from src import file_ops, main as main_module
 from src.db import (
-    ensure_verify_state,
     initialize_db,
+    recent_runs,
     iter_verify_order,
     record_verify_results,
 )
@@ -77,11 +78,22 @@ def read_order(monkeypatch):
     return order
 
 
-def _state(db_path: str) -> dict[str, tuple[int, str]]:
+def _state(db_path: str) -> dict[str, int]:
+    """last_verified of each row read: a time, or -1 for a failure."""
     conn = sqlite3.connect(db_path)
     try:
-        return {path: (when, result) for path, when, result in conn.execute(
-            "SELECT path, last_verified, last_result FROM verify_state")}
+        return dict(conn.execute(
+            "SELECT path, last_verified FROM files "
+            "WHERE last_verified IS NOT NULL"))
+    finally:
+        conn.close()
+
+
+def _ids(db_path: str) -> dict[str, int]:
+    conn = sqlite3.connect(db_path)
+    try:
+        return {path: id_ for id_, path in conn.execute(
+            "SELECT id, path FROM files")}
     finally:
         conn.close()
 
@@ -157,9 +169,10 @@ def test_the_next_run_starts_with_the_rows_the_first_did_not_read(
 
     tally = verify_db(db_path, 1)
 
-    unread = sorted(str(tree / name) for name in NAMES
-                    if str(tree / name) not in first)
-    oldest_first = sorted(first, key=lambda path: (state[path][0], path))
+    ids = _ids(db_path)
+    unread = sorted((str(tree / name) for name in NAMES
+                     if str(tree / name) not in first), key=ids.__getitem__)
+    oldest_first = sorted(first, key=lambda path: (state[path], ids[path]))
     assert read_order == unread + oldest_first
     assert tally.stopped is None
     assert tally.remaining == 0
@@ -196,7 +209,7 @@ def test_a_row_never_verified_comes_before_an_old_match(scanned, read_order):
 
 
 def test_a_run_reads_each_row_once_across_pages(tmp_path):
-    """Keyset pages over three phases, with ties in time."""
+    """Keyset pages over both phases, with ties in time."""
     db_path = str(tmp_path / "x.db")
     initialize_db(db_path)
     conn = sqlite3.connect(db_path)
@@ -205,24 +218,54 @@ def test_a_run_reads_each_row_once_across_pages(tmp_path):
             "INSERT INTO files (md5sum, size, last_modified, path) "
             "VALUES ('m', 1, 1, ?)", [(f"/p/{n:02}",) for n in range(11)])
     conn.close()
-    ensure_verify_state(db_path)
     record_verify_results(db_path, [
-        (f"/p/{n:02}", "m", "matched" if n % 2 else "unreadable", 200 - n // 2)
-        for n in range(7)])
+        (f"/p/{n:02}", "m", "matched" if n % 2 else "unreadable", 200 - n // 4)
+        for n in range(1, 10)])
 
-    # Times: 00 and 01 at 200, 02 and 03 at 199, 04 and 05 at 198, 06 at 197.
-    # Oldest first, so the later paths come first within each outcome.
+    # Failed: 02, 04, 06, 08. Not yet verified: 00 and 10. Matched: 01 and 03
+    # at 200, 05 and 07 at 199, 09 at 198. Ids are the insert order here.
     rows = [path for path, _ in iter_verify_order(db_path, 1000,
                                                     page_size=2)]
-    assert sorted(rows) == [f"/p/{n:02}" for n in range(11)]
-    assert rows == ["/p/06", "/p/04", "/p/02", "/p/00",
-                    "/p/07", "/p/08", "/p/09", "/p/10",
-                    "/p/05", "/p/03", "/p/01"]
+    assert rows == ["/p/02", "/p/04", "/p/06", "/p/08", "/p/00", "/p/10",
+                    "/p/09", "/p/05", "/p/07", "/p/01", "/p/03"]
     assert [path for path, _ in iter_verify_order(db_path, 200,
-                                                    page_size=2)] == [
-        "/p/06", "/p/04", "/p/02", "/p/07", "/p/08", "/p/09", "/p/10",
-        "/p/05", "/p/03"], \
-        "a row verified at or after the run's start is left out"
+                                                    page_size=2)] == \
+        rows[:-2], "a row verified at or after the run's start is left out"
+
+
+@pytest.mark.parametrize("second_run_at", [1_000_000.0, 999_000.0],
+                         ids=["same millisecond", "clock set back"])
+def test_a_run_reads_every_row_whatever_the_clock_says(
+        scanned, monkeypatch, second_run_at):
+    """A run leaves out the rows matched at or after its start. A run that
+    starts in the millisecond the last one ended, or after the clock was set
+    back, must still read every row once (CI found this on a fast runner)."""
+    _, db_path = scanned
+    monkeypatch.setattr(file_ops.time, "time", lambda: 1_000_000.0)
+    verify_db(db_path, 2)
+    monkeypatch.setattr(file_ops.time, "time", lambda: second_run_at)
+
+    tally = verify_db(db_path, 2)
+
+    assert tally.checked == tally.matched == len(NAMES)
+    assert tally.remaining == 0
+    assert tally.started_ms == 1_000_000_001
+    assert set(_state(db_path).values()) == {1_000_000_001}
+
+
+def test_a_row_with_no_path_is_read_once(tmp_path):
+    """A NULL path is never verified, so it is NULL in last_verified too. It
+    is read first, by a query of its own, and not again by row id."""
+    db_path = str(tmp_path / "x.db")
+    initialize_db(db_path)
+    conn = sqlite3.connect(db_path)
+    with conn:
+        conn.executemany(
+            "INSERT INTO files (md5sum, size, last_modified, path) "
+            "VALUES ('m', 1, 1, ?)", [(None,), ("/p/a",)])
+    conn.close()
+    assert [path for path, _ in iter_verify_order(db_path, 1000)] == \
+        [None, "/p/a"]
 
 
 def test_a_stop_cancels_the_files_not_yet_started(scanned, monkeypatch):
@@ -239,7 +282,8 @@ def test_a_stop_cancels_the_files_not_yet_started(scanned, monkeypatch):
 
     monkeypatch.setattr(file_ops, "verify_one_recording", slow)
     tally = verify_db(db_path, 1, control=stepping_control(4))
-    assert read == [str(tree / "f00")]
+    ids = _ids(db_path)
+    assert read == [min(ids, key=ids.__getitem__)]
     assert tally.checked == 1
 
 
@@ -285,12 +329,40 @@ def test_a_complete_run_with_a_budget_exits_0(run_cli, scanned):
 
 def test_a_mismatch_outranks_a_stop(run_cli, scanned, monkeypatch):
     tree, db_path = scanned
-    corrupt_in_place(tree / "f00")
+    # The first row read: rows not verified are read by row id, and the scan's
+    # workers insert in no fixed order.
+    ids = _ids(db_path)
+    corrupt_in_place(Path(min(ids, key=ids.__getitem__)))
     monkeypatch.setattr(main_module, "RunControl",
                         lambda seconds: stepping_control(3))
     result = _verify(run_cli, db_path, "--max-runtime", "1h")
     assert "verify stopped" in result.stdout
     assert result.exit_code == 4
+
+
+def test_the_bytes_of_a_run_are_the_rows_it_matched(run_cli, scanned,
+                                                    monkeypatch):
+    """A run stopped part way, in the millisecond the last full run ended:
+    its bytes are the rows it read, not the rows the last run read."""
+    _, db_path = scanned
+    monkeypatch.setattr(file_ops.time, "time", lambda: 1_000_000.0)
+    verify_db(db_path, 2)
+    monkeypatch.setattr(main_module, "RunControl",
+                        lambda seconds: stepping_control(3))
+
+    result = _verify(run_cli, db_path, "--max-runtime", "1h")
+
+    assert result.exit_code == EXIT_PARTIAL
+    run = recent_runs(db_path, 1)[0]
+    conn = sqlite3.connect(db_path)
+    try:
+        (size,) = conn.execute(
+            "SELECT SUM(size) FROM files WHERE last_verified = ?",
+            (1_000_000_001,)).fetchone()
+    finally:
+        conn.close()
+    assert 0 < run["files_read"] < len(NAMES)
+    assert run["bytes_read"] == size
 
 
 def test_sigterm_stops_the_run_and_keeps_what_it_finished(

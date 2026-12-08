@@ -1612,7 +1612,7 @@ rule on 500 random paths.
 
 ---
 
-## verify-db records its state in a table of its own (#121)
+## verify-db records its state in a column of `files` (#121)
 
 **Problem.** A verify that runs in slices over many nights (#119) must know
 which rows were verified and when. FileManager recorded no verify time, so a
@@ -1620,39 +1620,102 @@ run could not continue where the last one stopped. But `verify-db` must never
 write the baseline: a verify that repaired a stored checksum on a mismatch
 would destroy the evidence and pass on its second run (#50).
 
-**Decision.** A separate table, `verify_state(path, last_verified,
-last_result)`, written only by `verify-db`. The ticket left the choice between
-this and a column on `files` to the developer. The table keeps `files`
-unwritten by a verify, and a test can state that as "the rows of `files` are
-the same before and after".
+**Decision.** One column on `files`, `last_verified INTEGER`, with three kinds
+of value. A time in milliseconds since the epoch means the last read matched.
+-1 means the last read failed: a mismatch, or a file that could not be read.
+NULL means not yet verified: the row was never read, or it changed after the
+read. The owner decided on 2026-12-07 that state about a file goes in the
+file's row, unless there is a strong case otherwise, and that a failure is -1
+and not NULL, because NULL says "not yet".
 
-- `last_verified` is milliseconds since the epoch, and `last_result` is
-  `matched`, `mismatched` or `unreadable`. Only `matched` counts as verified.
-- Two triggers on `files` keep the state true: an update of `md5sum`, `size`,
-  `last_modified` or `path` clears the row's state, and a delete removes it.
-  They are in the schema, so every writer obeys them, including `scan`,
-  `audit-db`, `remove-record` and the removal log, and any writer added later.
+- The column is not the baseline. A verify writes only `last_verified`, never
+  `md5sum`, `size`, `last_modified` or `path`.
 - A result is written only if `files` still holds the path with the checksum
-  that was verified (`WHERE EXISTS ... md5sum IS ?`). A scan that rehashed
-  the file during the verify has already cleared the state, and the verify
+  that was verified (`WHERE path = ? AND md5sum IS ?`). A scan that rehashed
+  the file during the verify has already cleared the column, and the verify
   must not record a pass for a checksum it did not read.
+- A trigger sets the column to NULL when `md5sum`, `size`, `last_modified` or
+  `path` changes. It is in the schema, so every writer obeys it, including an
+  older bundle, which knows nothing of the column.
+- The index is on `last_verified` only. The row id is the tie-break, and SQLite
+  keeps the row id in every index, so the index does not store the path again.
 - The results are written in batches of 1,000, in one transaction each. One
   commit per file costs about 9 ms (#98). The results of the files that
   finished are written when the run fails.
-- `verify-db` creates the table and its triggers before its first write, and
-  `initialize_db` does not. Every action runs `initialize_db`, and a report on
-  a database that its user can read but not write must still run. A database
-  with no state table reads as "no row was ever verified".
+- The column, the trigger and the index are part of schema version 1, which
+  `initialize_db` migrates to before every action (see the next entry).
 
 **What was ruled out.**
 
-- *A column on `files`.* The ticket offered it. A verify would then write the
-  baseline table, and a test of "the baseline did not change" must list the
-  columns instead of comparing the rows.
-- *Clearing the state in `store_file_info` and each removal function.* Five
-  functions would need the same line, and a sixth would forget it.
+- *A separate table, `verify_state(path, last_verified, last_result)`.* This
+  was the first version (PR #127). It stored each path twice more, in its
+  primary key and in its ordering index, and it needed a delete trigger or it
+  kept rows for files that were gone. Its reason, that a verify then never
+  writes `files`, protected the table and not the baseline columns. The owner
+  replaced it with the column.
+- *NULL for a failure.* The first version of the column used NULL for both
+  "not yet" and "failed". The report could not count failures, and a failed
+  row came early in the order only because of the row id order.
+- *A second column for the outcome.* -1 carries the failure in the same
+  column. Whether it was a mismatch or an unreadable file is in the run's
+  output and in `runs` (#124). The time of the failure is not kept.
+- *Clearing the column in `store_file_info`.* An older bundle writes `files`
+  too, and only a trigger in the schema reaches it.
 
-**Related issues:** #121, #119, #50, #98
+**Related issues:** #121, #119, #50, #98, #127
+
+---
+
+## A schema version, checked and migrated before every action (#121)
+
+**Problem.** The schema grew in #121, #123 and #124, and each new table or
+column was created by the first action that wrote it. Every reader then had to
+check whether a table or column existed and act as if it were empty. That
+was one code path per missing object per reader, and nothing told an operator
+which schema a database had. An older bundle that met a schema it did not know
+could not tell either.
+
+**Decision.** The owner decided on 2026-12-07 that a database check and
+migration runs before anything else. `initialize_db`, which every action runs
+after the header and the directory check of #69, does it.
+
+- The version is `PRAGMA user_version`. Version 0 is every database made
+  before the version existed. Version 1 is `files` with `last_verified`, its
+  trigger and its index, `scan_state` and `runs`.
+- `MIGRATIONS[n]` takes a database from version n - 1 to n. Each step can run
+  twice without harm, because version 0 covers databases from several commits
+  of `main`: some have `scan_state` and `runs`, some have the `verify_state`
+  table of PR #127, and some have the column already. The `verify_state`
+  rows are copied into `last_verified` (a match keeps its time, a failure
+  becomes -1), and the table is dropped.
+- All the steps and the new version are one `BEGIN IMMEDIATE` transaction. A
+  failed step rolls back everything, and a second process waits for the lock
+  and finds nothing to do.
+- A database at the current version is not written, so a report on a database
+  its user cannot write still runs.
+- The owner decided two refusals, both exit 5, which already meant "the
+  database cannot be used where it is" (#69). A newer version than this build
+  knows: an older build cannot know what a newer schema requires of its
+  writers. An older version that this user cannot write: the message names
+  every condition that holds (the file is not writable, with its owner and
+  mode; the directory does not accept new files, which SQLite needs for its
+  journal; the file system is read-only). If none of them holds and SQLite
+  still refuses, its message is quoted.
+- The run prints one line before a migration and one after, on stdout, because
+  building the index of a large table takes time. Creating a new database
+  prints nothing.
+
+**What was ruled out.**
+
+- *Read-only actions on an older schema without migrating.* This was the rule
+  before. It kept a branch in every reader for each missing object.
+- *Warning and continuing on a newer schema.* Safe only while every migration
+  adds and never changes.
+- *A separate `migrate-db` action.* The check must run before every action
+  anyway, and any action run once by a user who can write migrates the
+  database.
+
+**Related issues:** #121, #69, #123, #124
 
 ---
 
@@ -1667,16 +1730,25 @@ run started again at the first path.
 work first, so repeated runs cover every row in scope with no state outside
 the database.
 
-- The order is: rows whose last verify did not match (oldest first), then
-  rows never verified (by path), then the oldest match. The #121 rule says
-  that a mismatch or an unreadable file is not verified and stays first in
-  line. Putting those rows first also tells the operator early whether a
-  failure is still there. Path is the tie-break.
-- A row whose state is at or after the run's start is left out of the run.
-  Each verified row moves to the end of the order, and without this filter a
-  run would read it again. The pages are keyset pages: by path for the rows
-  never verified, and by (last_verified, path) for the others, with an index
-  on (last_result, last_verified, path).
+- The order is: rows whose last read failed (`last_verified` -1) by row id,
+  then rows not yet verified (NULL) by row id, then the oldest match, with the
+  row id as the tie-break. The #121 rule says that a failure stays first in
+  line until a read matches. This tells the operator early whether a failure
+  is still there.
+- A row that matched at or after the run's start is left out of the run. Each
+  verified row moves to the end of the order, and without this filter a run
+  would read it again. A row that fails becomes -1, but the run has already
+  passed it: either the -1 group is done, or the row's id is behind the page.
+- The times are whole milliseconds, so the run's start is one millisecond
+  after the latest time already recorded when the clock says less, and every
+  time the run records is at or after its start. Without this, a run that
+  started in the millisecond the last run ended left out the rows that run
+  matched, and a clock set back did the same. CI found it on PR #131; the
+  defect was on `main` from PR #128. The bytes of a run are counted from this
+  start, not from the time `main` read before the run.
+  The pages are keyset pages: by id for the -1 and the NULL rows, and by
+  (last_verified, id) for the matches, all through the index on
+  `last_verified`.
 - The run asks `RunControl.reason` before it takes each file. On a stop it
   cancels the futures that have not started, finishes the files being read,
   and records them. A cancelled future is not a result: counting it as
@@ -1694,6 +1766,8 @@ the database.
 - *Interrupting the files being read.* A large video can take minutes, and a
   run can overrun its budget by that much. A half-read file has no outcome,
   and the operator's window has slack.
+- *Rows by path.* The first version ordered the rows never verified by path.
+  That needs the path in the index, and the path is the largest field.
 - *Never-verified rows before failed rows.* The ticket put never-verified rows
   first. The #121 rule says that a failed row stays first in line, and the
   failed rows are few.
@@ -1770,19 +1844,21 @@ verify state and the scan checkpoints.
   `time budget`, `signal` or `error`), the files and bytes read, the counts,
   and where a stopped scan resumes. A row with no end is a run that did not
   finish. An exception records `error` and is raised again.
-- The bytes of a verify run are the recorded sizes of the rows it verified,
-  read from the verify state after the run. The bytes of a scan run are the
+- The bytes of a verify run are the recorded sizes of the rows it matched,
+  read from `last_verified` after the run. A mismatched file is read but not
+  counted. The bytes of a scan run are the
   sizes of the files it hashed.
 - `report-verify-status` groups the rows by their first `--depth`
   directories, or takes `--prefix` as one group. For each group: rows, bytes,
-  rows never verified, open mismatches and unreadable files, and the oldest
-  and newest match. A failed verify is not a match, so its time is not the
-  oldest match. The total line adds up the groups, so it equals the files
+  rows not yet verified, rows whose last read failed, and the oldest and
+  newest match. Whether a failure was a mismatch or an unreadable file is
+  counted for each run in `runs`. The total line adds up the groups, so it equals the files
   table in scope, and a wrapper needs no SQL of its own to size a run.
 - It then lists each list of scan paths with its last complete walk and the
   checkpoint of an unfinished walk, and the last `--runs` runs.
-- The report reads only the database. A database with none of the new tables
-  reports every row as never verified and no runs.
+- The report reads only the database. The schema check that runs before
+  every action (#121) gives it the current schema, so it needs no branch for a
+  missing table or column.
 
 **A name that is not valid UTF-8.** sqlite3 cannot bind such a name as text
 (#83). The scan checkpoint of #123 and the run record store a path as its

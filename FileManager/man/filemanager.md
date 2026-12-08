@@ -187,17 +187,18 @@ require *path*. The six actions that compare checksums, which are **scan**,
   corruption,** for the reason given under **The skip check** above. **Never writes a
   recorded checksum, size or time:** a verify that repaired the baseline on a mismatch
   would destroy the only evidence of corruption and would pass on its second run. The
-  one thing it writes is the verify state, in a table of its own: for each row it read,
-  the time and the outcome. A **scan** or **audit-db** that rewrites a row clears the
-  row's state, because its new checksum was never verified, and an action that removes a
-  row removes its state. A database that was never verified has no such table until the
-  first **verify-db**. Three outcomes, never two — matched, mismatched, could not read —
-  and an unreadable file is **not** a pass. A recorded path that is not a regular file
-  is not opened, and is reported as unreadable; **audit-db** removes such rows. Scope a
-  long run with **--prefix**; verifying millions of recorded files takes hours.
+  one thing it writes is the *last_verified* column of each row it read: the time when
+  the checksum matched, and -1 for a mismatch or a file it could not read. An empty
+  column (NULL) means the row is not yet verified. A **scan** or **audit-db** that
+  rewrites a row empties the column, because its new checksum was never verified. A
+  database that was never verified has no such column until the first **verify-db**.
+  Three outcomes, never two — matched, mismatched, could not read — and an unreadable
+  file is **not** a pass. A recorded path that is not a regular file is not opened, and
+  is reported as unreadable; **audit-db** removes such rows. Scope a long run with
+  **--prefix**; verifying millions of recorded files takes hours.
 
-  The rows are read oldest work first: rows whose last verify did not match, oldest
-  first; then rows never verified, by path; then the oldest matches. A run reads each
+  The rows are read oldest work first: rows whose last read failed; then rows not yet
+  verified, in the order they were recorded; then the oldest matches. A run reads each
   row at most once. So repeated runs with **--max-runtime** cover every row in scope,
   and no state is kept outside the database. When the budget ends, or on SIGTERM or
   SIGINT, the run takes no new file, finishes the files it is reading, records them and
@@ -217,15 +218,16 @@ require *path*. The six actions that compare checksums, which are **scan**,
 - **report-verify-status**
 
   How much of the database was verified, and when. For each directory at **--depth**
-  (default 1), or for **--prefix** as one group: the rows, the bytes, the rows never
-  verified, the open mismatches and unreadable files, and the oldest and newest match. A
-  total line follows, and it equals the rows and the bytes of the database in scope.
-  Then each list of scan paths, with the time of its last complete walk and, for an
-  unfinished walk, where it stopped. Then the last **--runs** (default 10) runs of
-  **scan** and **verify-db**. Every run of those two actions is recorded in the database
-  when it starts and when it ends: its scope, its budget, how it ended (complete, time
-  budget, signal or error), what it read, and where a stopped scan resumes. A run with
-  no end did not finish. Reads only the database.
+  (default 1), or for **--prefix** as one group: the rows, the bytes, the rows not yet
+  verified, the rows whose last read failed, and the oldest and newest match. A row is
+  not yet verified when it was never read, or when it changed after the read. A total
+  line follows, and it equals the rows and the bytes of the database in scope. Then each
+  list of scan paths, with the time of its last complete walk and, for an unfinished
+  walk, where it stopped. Then the last **--runs** (default 10) runs of **scan** and
+  **verify-db**. Every run of those two actions is recorded in the database when it
+  starts and when it ends: its scope, its budget, how it ended (complete, time budget,
+  signal or error), what it read, and where a stopped scan resumes. A run with no end
+  did not finish. Reads only the database.
 
 - **report-files-for-prefix** **--prefix** *prefix*
 
@@ -432,8 +434,10 @@ An invalid invocation exits non-zero, so a caller under `set -e` stops.
 
   The environment the run needs is not there: the directory that holds the database does
   not exist, is not a directory, cannot be written when the database file has to be
-  created, or cannot be checked at all (#69). **Nothing was read or recorded.** The
-  message names the directory. Not 1: the argument was well formed.
+  created, or cannot be checked at all (#69). Or the database's schema version is newer
+  than this build knows, or older and this user cannot write the database to migrate it
+  (#121). **Nothing was read or recorded.** The message names the directory, or each
+  condition that blocks the migration. Not 1: the argument was well formed.
 
 - **6**
 
@@ -631,7 +635,7 @@ source : zipapp bundle
 
 ## DATABASE
 
-One table, created by every run that reaches an action:
+Every run that reaches an action creates the table *files*:
 
 ```
 CREATE TABLE IF NOT EXISTS files (
@@ -643,8 +647,20 @@ CREATE TABLE IF NOT EXISTS files (
 )
 ```
 
-There are no indexes beyond the implicit unique index on *path*, so duplicate reporting
-is a full table scan and group-by.
+The table also has the column *last_verified INTEGER* (see **verify-db**), with an index
+on it and a trigger that empties it when a row's checksum, size, time or path changes.
+The table *scan_state* records a stopped walk, and the table *runs* records each run of
+**scan** and **verify-db**. Duplicate reporting uses no index, so it is a full table
+scan and group-by.
+
+**The schema has a version** (SQLite's user_version), and every run checks it before the
+action starts. A new database is created at the current version. A database at the
+current version is not written, so a report runs on a database that its user cannot
+write. An older database is migrated in one transaction, and the run prints a line
+before and after the migration. A failed migration changes nothing. The run exits 5 and
+names the reason when the database is newer than this build knows, or when it is older
+and this user cannot write the database or create files in its directory, or its file
+system is read-only. Run any action once as a user who can write it, for example root.
 
 **Any change to how last_modified is stored or compared invalidates every** **existing
 database** and forces a full rehash of every recorded file, because the skip check
