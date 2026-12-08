@@ -22,7 +22,7 @@ below worth reading before changing anything.
 
 `docs/REQUIREMENTS.txt` is the original specification. Its GUI requirement is
 **not met here, and will not be**: the GUI left in #51 and becomes a separate
-application (#53). The 95% coverage requirement is met (epic #8, closed).
+application (#53).
 
 ## Tech Stack
 
@@ -31,17 +31,11 @@ application (#53). The 95% coverage requirement is met (epic #8, closed).
 **No tkinter, and nothing else optional** (#51), so the bundle can pin a system
 interpreter in isolated mode. Reasoning in `docs/Architecture+Design.md`.
 
-Standard library only — there are no runtime dependencies. `requirements.txt` is
-deliberately empty of packages; test and type tooling is in
-`requirements-dev.txt`.
-
 ## Commands
 
 All commands run **from this directory** (`SystemUtils/FileManager`).
 `src/main.py` prepends its parent to `sys.path` and every module imports its
 siblings as `src.<module>`, so running from anywhere else breaks the imports.
-Note that git paths carry a `FileManager/` prefix, because the repo root is one
-level up.
 
 ```sh
 # Scan (comma-separated list of directories and/or files)
@@ -53,7 +47,7 @@ python src/main.py --threads 8 --db-path /path/to/db.db audit-db \
     --exclude-prefix /mnt/offline,/mnt/other
 
 # Read the stored checksums BACK. The only action that detects corruption.
-# Read-only on the database. Exits 4 on a mismatch, 3 on an unreadable file.
+# Writes only last_verified. Exits 4 on a mismatch, 3 unreadable, 6 stopped.
 python src/main.py --threads 8 --db-path /path/to/db.db verify-db
 python src/main.py --db-path /path/to/db.db verify-db --prefix /mnt/backup
 
@@ -78,14 +72,13 @@ scripts/render_man.py                    # -> man/filemanager.md
 # Tests — pytest.ini turns on coverage and enforces the floor
 python -m pytest
 python -m pytest tests/test_md5sum.py                       # one module
-python -m pytest tests/test_md5sum.py::TestComputeMD5       # one class
 python -m pytest --no-cov -q                                # skip the floor while iterating
 
 # Types
 python -m mypy src/
 
 # Bundle as one executable, for running as root
-scripts/build-pyz.sh     # -> dist/FileManager.pyz (~96K); optional arg overrides
+scripts/build-pyz.sh     # -> dist/FileManager.pyz; optional arg overrides
 FM_ALLOW_DIRTY=1 scripts/build-pyz.sh    # build anyway; artifact says "dirty at build time"
 ./dist/FileManager.pyz --version         # the commit it was built from
 sudo ./dist/FileManager.pyz --threads 8 --db-path /var/lib/filemanager/data.db --min-size 0 scan /data
@@ -116,23 +109,12 @@ committed — read that rather than duplicating a table here. The statements
 left uncovered in `main` are uncovered on purpose and named in
 `tests/test_main_dispatch.py`: both are states the CLI cannot produce.
 
-**Nothing is omitted from measurement.** `.coveragerc` has no `omit` key
-(coverage.py does not read `pytest.ini`). **Adding the first exclusion back
-needs three things**, and `tests/test_coverage_config.py` enforces each: a
-reason in `EXCLUSION_REASONS` (`scripts/coverage_summary.py`), a ticket, and an
-edit to that test, which asserts the live config omits nothing. That test drives
-the renderer with a fabricated `coverage.xml` and omit list, because with an
-empty list every "for each omitted file" assertion passes on nothing (§3a).
-Keep the machinery and the empty dict.
+**Nothing is omitted from measurement** (`.coveragerc` has no `omit` key). Adding an exclusion back needs a reason in `EXCLUSION_REASONS`, a ticket, and an edit to `tests/test_coverage_config.py`, which tests the machinery with fabricated configs because an empty list passes on nothing (§3a). Keep the machinery and the empty dict. Detail: README "Coverage".
 
 **The floor is a ratchet — it only goes up.** Raise `--cov-fail-under` in the
 same PR that raises real coverage; never lower it to make a red build green.
 Same rule for the per-module opt-out stanzas in `mypy.ini`: a module leaves that
-list by **passing** `check_untyped_defs`, never by the defaults being loosened.
-`gui` and `main` left it in #36 without needing annotation at all — the stanzas
-had been guarding nothing. **`db` left it in #60**, and that one needed work: a
-`TypedDict` for `audit_db`'s return plus annotations on `duplicates` and
-`md5_to_paths`. mypy now checks 10 files (`regular_files` joined in #74, fully checked). **Two stanzas remain**, `file_ops` and
+list by **passing** `check_untyped_defs`, never by the defaults being loosened (history in README). **Two stanzas remain**, `file_ops` and
 `reporting`, each failing on its one `file_queue` literal.
 
 **Re-run mypy with the stanzas stripped when checking the ratchets, and compare
@@ -140,47 +122,17 @@ the per-module counts against what `mypy.ini` says it covers.** An exempt module
 absorbs a *new* error without `python -m mypy src/` noticing, as #57 did in
 `src/db.py` while the suite stayed green. Reasoning in repo-root `docs/Development-Principles.md` §4.
 
-**`audit_db` returns an `AuditCounts` TypedDict, and the caller is checked
-against it.** `src/main.py` was never exempt, so before #60 it typechecked only
-because `audit_db` returned `Any` out of an unchecked module —
-`_print_audit_summary` indexes that dict and calls `len()` on one of its values.
-A `type: ignore` would still silence mypy, so
-`tests/test_audit_counts_shape.py` compares the declared fields against the keys
-a real audit returns.
+**`audit_db` returns an `AuditCounts` TypedDict** (#60). A `type: ignore` would still silence mypy, so `tests/test_audit_counts_shape.py` compares the declared fields with the keys a real audit returns.
 
-Every run writes **`.coverage-summary.md`**, and it is **committed**: overall line and
-branch tables, a per-file breakdown with 🟢/🟡/🔴 badges, and the test counts.
-Below them, an **Excluded from measurement** section names every file omitted in
-`.coveragerc` with its reason from `EXCLUSION_REASONS` in
-`scripts/coverage_summary.py`. The *list* is not duplicated there — the script
-reads `.coveragerc`, so the two cannot drift; an omission with no recorded
-reason renders as a warning rather than disappearing.
+Every run writes **`.coverage-summary.md`**, and it is **committed**, so a commit touching tests usually carries churn in it: regenerate it with `python -m pytest` and include it. **`--no-cov` runs skip it**, or it would be rewritten from the stale `coverage.xml` (design record, "`--no-cov` must not rewrite the coverage report").
 
-**`--no-cov` runs skip it**, on purpose: otherwise the report is rewritten from
-the previous run's stale `coverage.xml`. It is tracked so the per-file numbers
-move in a PR diff, so a commit touching tests usually carries a one-line churn
-in it. Regenerate it with `python -m pytest` and include it.
-
-**`timeout = 60`, `timeout_method = thread` is a gate, not a nicety.** Both
-producer/consumer scans shut their workers down with one sentinel per worker,
-and getting that wrong *hangs* rather than raises — #43 was exactly that, and
-`scan-dir-report` never returned at all until it was found. pytest-timeout kills
-the process and prints every thread's stack, naming the consumers blocked in
-`queue.get()`.
-
-Do not swap it for `faulthandler_timeout` (stops nothing, the test passes) or a
-daemon-thread fixture (the run wedges at exit). Both were measured: repo-root
-`docs/Development-Principles.md` §3a.
+**`timeout = 60`, `timeout_method = thread` is a gate, not a nicety.** A wrong sentinel count *hangs* rather than raises (#43); pytest-timeout kills the process and prints every thread's stack. Do not swap it for `faulthandler_timeout` (stops nothing, the test passes) or a daemon-thread fixture (the run wedges at exit); measured in repo-root `docs/Development-Principles.md` §3a.
 
 Note the summary reports lines and branches **separately**, while pytest prints
 one combined figure — `--cov-fail-under` compares against the combined one, so
 the numbers differ without disagreeing.
 
-Fixtures live in `test_data/`. `data/` and `duplicate_data/` are a
-**byte-identical pair, file for file** — that pairing is the duplicate-detection
-fixture, and a file present in one but not the other breaks tests with a
-`FileNotFoundError` that names nothing useful. `test_data/bin/generate-files.sh`
-regenerates the numbered files.
+Fixtures: `test_data/data/` and `duplicate_data/` are a **byte-identical pair, file for file**; a file in one but not the other fails with a `FileNotFoundError` that names nothing useful (README "Fixtures").
 
 ## Architecture
 
@@ -196,12 +148,7 @@ beyond argument validation. Below it is a flat module layer, no classes:
   and `report_settings`, which prints each setting's name, value and origin before a
   destructive run and refuses a credential-shaped name outright
   (`docs/Development-Principles.md` §2).
-- `scripts/render_man.py` — renders `man/filemanager.1` as `man/filemanager.md`,
-  invoked by the same `pytest_sessionfinish` hook. Stdlib only, and it **refuses**
-  on a macro or escape it does not know rather than dropping it (#54-era rule: a
-  file that looks complete and is missing a paragraph is worse than no file).
-- `scripts/coverage_summary.py` — renders `coverage.xml` as `.coverage-summary.md`,
-  invoked by a `pytest_sessionfinish` hook in `tests/conftest.py`.
+- `scripts/render_man.py`, `scripts/coverage_summary.py` — render `man/filemanager.md` and `.coverage-summary.md`, from the `pytest_sessionfinish` hook in `tests/conftest.py`. `render_man.py` **refuses** a macro or escape it does not know rather than dropping it: a file that looks complete and is missing a paragraph is worse than no file.
 
 ### Schema
 
@@ -240,32 +187,17 @@ database and forces a full rehash of every recorded file.** Keep
 Threads are the only concurrency model. `scan_dir` uses a producer thread feeding
 a `Queue` consumed by `--threads` workers, terminated by one empty-string
 sentinel per worker. That queue, and the one in `scan_dir_report`, is **bounded**
-at `SCAN_QUEUE_MAXSIZE` (#67): an 8 MiB budget divided by a measured 122 bytes
-per queued path, so 68,759 paths. The producer blocks when the workers fall
-behind. Before #67 the walk queued the whole tree on a baseline scan (~0.63 GiB
-for 5.58M files). The sentinel puts can block too, and still complete, because
-the workers keep draining until each has its sentinel -- tested with more
-workers than slots in `tests/test_scan_queue_bound.py`. `audit_db` and
-`scan_and_report_unique_files` use `ThreadPoolExecutor` directly.
+at `SCAN_QUEUE_MAXSIZE` (#67, an 8 MiB budget; measurements in the design record). The sentinel puts can block too, and still complete, because
+the workers keep draining until each has its sentinel (`tests/test_scan_queue_bound.py`).
 
-**`verify_db` reads a page at a time and bounds its pool** (#68).
-`iter_recorded_checksums` reads `VERIFY_PAGE_SIZE` (10,000) rows per query, keyset on
-`path`, each page one `with_connection` call, so no connection is open while a row is
-handled. NULL-path rows are read first in a query of their own, because paging by path
-cannot reach them. The pool holds at most `VERIFY_IN_FLIGHT_PER_WORKER` (4) files per
-worker. Before #68 the rows were one list and every row had a future before the first
-was collected: under `tracemalloc`, about 2,000 bytes per row, so the ticket's 253
-bytes per row counted the list and not the futures. Peak is now about 4 MiB at 20,000,
-60,000 and 200,000 rows. `tests/test_verify_db_memory.py`; its pool and peak tests
-both fail against the old code.
+**`verify_db` reads a page at a time and bounds its pool** (#68): `VERIFY_PAGE_SIZE` (10,000) rows per keyset query (`db.iter_verify_order`, #122), each page one `with_connection` call, and at most `VERIFY_IN_FLIGHT_PER_WORKER` (4) files per worker. NULL-path rows are read first in a query of their own, because keyset paging cannot reach them. Peak about 4 MiB at any size (design record; `tests/test_verify_db_memory.py`).
 
 No connection is shared between threads, and none is reused: `with_connection`
 opens one, runs the callable it was given, and closes. It retries up to
 `MAX_RETRIES = 10` times at `RETRY_DELAY = 0.1`s, catching **only**
 `OperationalError` containing "database is locked" and re-raising everything
 else, so a malformed statement fails on the first attempt rather than a second
-later. Reads get the same retry as writes as of #10 — before that they had
-none, and a report run during a scan raised instead of waiting.
+later. Reads get the same retry as writes (#10).
 
 `audit_db` sets `PRAGMA journal_mode=WAL`; nothing else does, so a database that
 has never been audited is still in rollback-journal mode.
@@ -322,10 +254,7 @@ checkout. They resolve their own location from `BASH_SOURCE` and share
 `fm-common.sh`, which is sourced and therefore carries neither a shebang nor the
 executable bit.
 
-The interpreter comes from `.python-version` via `pyenv exec`, deliberately —
-a shell that inherited `VIRTUAL_ENV` from another project silently beats the
-pyenv shim, so a bare `python` can be a different interpreter from the one
-`pyenv version` reports.
+The interpreter comes from `.python-version` via `pyenv exec`, deliberately: an inherited `VIRTUAL_ENV` beats the pyenv shim (repo-root `CLAUDE.md`, "Python environment").
 
 Overrides, all environment variables: `FM_DB` (default `/home/public/Video.db`),
 `FM_THREADS` (8). `FM_VIDEO_DIRS` has **no default**: the real list goes in the
