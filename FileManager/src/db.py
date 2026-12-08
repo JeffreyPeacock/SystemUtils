@@ -593,6 +593,14 @@ def iter_verify_order(db_path, before_ms, prefix=None,
         after_key = (page[-1][3], page[-1][0])
 
 
+def latest_match(db_path):
+    """The largest `last_verified` of any row, or -1 when no row matched."""
+    (latest,) = _read_all(
+        db_path, "SELECT COALESCE(MAX(last_verified), ?) FROM files",
+        (VERIFY_FAILED,), description="read the latest match")[0]
+    return latest
+
+
 def count_not_verified_since(db_path, since_ms, prefix=None):
     """The rows under `prefix` with no match recorded at `since_ms` or later.
 

@@ -10,7 +10,7 @@ from queue import Queue
 
 from src.db import (
     store_file_info, check_for_duplicates, get_file_info,
-    count_not_verified_since, count_paths_with_prefix,
+    count_not_verified_since, count_paths_with_prefix, latest_match,
     iter_verify_order, record_verify_results,
 )
 # The module, not the name: tests/test_removal_function_names.py requires that
@@ -490,6 +490,8 @@ class VerifyTally:
         self.stop_description = None
         # #122: rows in scope with no match recorded since the run started.
         self.remaining = None
+        # The time the run counts as its start, in ms (`verify_db`).
+        self.started_ms = None
 
     def record_match(self):
         with self._lock:
@@ -622,7 +624,13 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None, control=None):
         f"recorded path(s)" + (f" under {prefix}" if prefix else "")
     )
 
-    started_ms = int(time.time() * 1000)
+    # The run reads each row at most once because a row matched at or after
+    # `started_ms` is left out, and the times are whole milliseconds. So the
+    # start is after every time already recorded, even when the last run ended
+    # in this millisecond or the clock was set back, and every time this run
+    # records is at or after the start.
+    started_ms = max(int(time.time() * 1000), latest_match(db_path) + 1)
+    tally.started_ms = started_ms
     in_flight = {}
     pending = []
 
@@ -646,7 +654,8 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None, control=None):
                 logging.error(f"VERIFY failed {path}: {e}")
                 tally.record_unreadable(path, e)
                 outcome = 'unreadable'
-            pending.append((path, stored, outcome, int(time.time() * 1000)))
+            pending.append((path, stored, outcome,
+                            max(int(time.time() * 1000), started_ms)))
         if len(pending) >= VERIFY_STATE_BATCH:
             flush()
 

@@ -1739,6 +1739,13 @@ the database.
   verified row moves to the end of the order, and without this filter a run
   would read it again. A row that fails becomes -1, but the run has already
   passed it: either the -1 group is done, or the row's id is behind the page.
+- The times are whole milliseconds, so the run's start is one millisecond
+  after the latest time already recorded when the clock says less, and every
+  time the run records is at or after its start. Without this, a run that
+  started in the millisecond the last run ended left out the rows that run
+  matched, and a clock set back did the same. CI found it on PR #131; the
+  defect was on `main` from PR #128. The bytes of a run are counted from this
+  start, not from the time `main` read before the run.
   The pages are keyset pages: by id for the -1 and the NULL rows, and by
   (last_verified, id) for the matches, all through the index on
   `last_verified`.

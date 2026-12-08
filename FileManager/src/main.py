@@ -1084,7 +1084,8 @@ def main():
             raise
         finish_run(db_path, run_id, int(time.time() * 1000), _ended_as(tally), {
             'files_read': tally.checked,
-            'bytes_read': bytes_verified_since(db_path, started, args.prefix),
+            'bytes_read': bytes_verified_since(db_path, tally.started_ms,
+                                               args.prefix),
             'matched': tally.matched, 'mismatched': tally.mismatched,
             'unreadable': tally.unreadable,
         })

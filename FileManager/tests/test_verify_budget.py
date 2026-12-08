@@ -21,6 +21,7 @@ import pytest
 from src import file_ops, main as main_module
 from src.db import (
     initialize_db,
+    recent_runs,
     iter_verify_order,
     record_verify_results,
 )
@@ -232,6 +233,26 @@ def test_a_run_reads_each_row_once_across_pages(tmp_path):
         rows[:-2], "a row verified at or after the run's start is left out"
 
 
+@pytest.mark.parametrize("second_run_at", [1_000_000.0, 999_000.0],
+                         ids=["same millisecond", "clock set back"])
+def test_a_run_reads_every_row_whatever_the_clock_says(
+        scanned, monkeypatch, second_run_at):
+    """A run leaves out the rows matched at or after its start. A run that
+    starts in the millisecond the last one ended, or after the clock was set
+    back, must still read every row once (CI found this on a fast runner)."""
+    _, db_path = scanned
+    monkeypatch.setattr(file_ops.time, "time", lambda: 1_000_000.0)
+    verify_db(db_path, 2)
+    monkeypatch.setattr(file_ops.time, "time", lambda: second_run_at)
+
+    tally = verify_db(db_path, 2)
+
+    assert tally.checked == tally.matched == len(NAMES)
+    assert tally.remaining == 0
+    assert tally.started_ms == 1_000_000_001
+    assert set(_state(db_path).values()) == {1_000_000_001}
+
+
 def test_a_row_with_no_path_is_read_once(tmp_path):
     """A NULL path is never verified, so it is NULL in last_verified too. It
     is read first, by a query of its own, and not again by row id."""
@@ -317,6 +338,31 @@ def test_a_mismatch_outranks_a_stop(run_cli, scanned, monkeypatch):
     result = _verify(run_cli, db_path, "--max-runtime", "1h")
     assert "verify stopped" in result.stdout
     assert result.exit_code == 4
+
+
+def test_the_bytes_of_a_run_are_the_rows_it_matched(run_cli, scanned,
+                                                    monkeypatch):
+    """A run stopped part way, in the millisecond the last full run ended:
+    its bytes are the rows it read, not the rows the last run read."""
+    _, db_path = scanned
+    monkeypatch.setattr(file_ops.time, "time", lambda: 1_000_000.0)
+    verify_db(db_path, 2)
+    monkeypatch.setattr(main_module, "RunControl",
+                        lambda seconds: stepping_control(3))
+
+    result = _verify(run_cli, db_path, "--max-runtime", "1h")
+
+    assert result.exit_code == EXIT_PARTIAL
+    run = recent_runs(db_path, 1)[0]
+    conn = sqlite3.connect(db_path)
+    try:
+        (size,) = conn.execute(
+            "SELECT SUM(size) FROM files WHERE last_verified = ?",
+            (1_000_000_001,)).fetchone()
+    finally:
+        conn.close()
+    assert 0 < run["files_read"] < len(NAMES)
+    assert run["bytes_read"] == size
 
 
 def test_sigterm_stops_the_run_and_keeps_what_it_finished(
