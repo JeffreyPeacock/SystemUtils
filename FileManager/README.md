@@ -94,7 +94,7 @@ python src/main.py help    # every action and option
 | `report-files-for-prefix` | List recorded files under a path prefix |
 | `audit-db` | Re-check every recorded path; drop rows for files that are gone, rehash those that changed |
 | `report-verify-status` | How much of the database was verified and when, by directory (`--depth`) or `--prefix`; the last complete walk of each scan; the last `--runs` runs. Every `scan` and `verify-db` run is recorded (#124) |
-| `verify-db` | Rehash recorded files and compare against the **stored** checksum; the only action that detects corruption. Never writes the baseline; records the time of each row's last match in the `last_verified` column (#121) |
+| `verify-db` | Rehash recorded files and compare against the **stored** checksum; the only action that detects corruption. Never writes the baseline; records in the `last_verified` column the time of each row's last match, or -1 when its last read failed (#121) |
 | `remove-record` | Delete database rows whose path matches a regex |
 | `compare-directories` | Hash two trees in full and report what is unique to each |
 | `get-file-info` | Print the stored size, mtime, and checksum for one path |

@@ -329,8 +329,9 @@ a verify that repaired the baseline on a mismatch would destroy the only
 evidence of corruption and would pass on its second run.
 The one thing it writes is the
 .I last_verified
-column of each row it read: the time when the checksum matched, and empty
-(NULL) for a mismatch or a file it could not read.
+column of each row it read: the time when the checksum matched, and \-1 for a
+mismatch or a file it could not read.
+An empty column (NULL) means the row is not yet verified.
 A
 .B scan
 or
@@ -351,10 +352,8 @@ Scope a long run with
 .BR \-\-prefix ;
 verifying millions of recorded files takes hours.
 .IP
-The rows are read oldest work first: rows not verified, in the order they
-were recorded; then the oldest matches.
-A row whose last read failed is not verified, so it comes before the rows that
-were never read.
+The rows are read oldest work first: rows whose last read failed; then rows
+not yet verified, in the order they were recorded; then the oldest matches.
 A run reads each row at most once.
 So repeated runs with
 .B \-\-max\-runtime
@@ -382,10 +381,10 @@ For each directory at
 .B \-\-depth
 (default 1), or for
 .B \-\-prefix
-as one group: the rows, the bytes, the rows not verified, and the oldest and
-newest match.
-A row is not verified when it was never read, when its last read did not match
-or could not read the file, or when it changed after the read.
+as one group: the rows, the bytes, the rows not yet verified, the rows whose
+last read failed, and the oldest and newest match.
+A row is not yet verified when it was never read, or when it changed after the
+read.
 A total line follows, and it equals the rows and the bytes of the database in
 scope.
 Then each list of scan paths, with the time of its last complete walk and,

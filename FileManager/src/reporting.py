@@ -9,6 +9,7 @@ from queue import Queue
 # src/db.py, which owns the schema, the connection and the lock-retry loop
 # (#10). tests/test_db_owns_the_connection.py pins that.
 from src.db import (
+    VERIFY_FAILED,
     iter_verify_status,
     recent_runs,
     scan_walks,
@@ -265,7 +266,8 @@ class _Group:
     def __init__(self):
         self.rows = 0
         self.bytes = 0
-        self.not_verified = 0
+        self.not_yet = 0
+        self.failed = 0
         self.oldest = None
         self.newest = None
 
@@ -273,13 +275,16 @@ class _Group:
         self.rows += 1
         self.bytes += size or 0
         if when is None:
-            self.not_verified += 1
+            self.not_yet += 1
+            return
+        if when == VERIFY_FAILED:
+            self.failed += 1
             return
         self.oldest = when if self.oldest is None else min(self.oldest, when)
         self.newest = when if self.newest is None else max(self.newest, when)
 
     def merge(self, other):
-        for name in ('rows', 'bytes', 'not_verified'):
+        for name in ('rows', 'bytes', 'not_yet', 'failed'):
             setattr(self, name, getattr(self, name) + getattr(other, name))
         for when in (other.oldest, other.newest):
             if when is not None:
@@ -290,8 +295,9 @@ class _Group:
 
     def line(self, name):
         return (f"  {name}: {self.rows} rows, {self.bytes} bytes, "
-                f"{self.not_verified} not verified; oldest match "
-                f"{_when(self.oldest)}, newest match {_when(self.newest)}")
+                f"{self.not_yet} not yet verified, {self.failed} failed; "
+                f"oldest match {_when(self.oldest)}, newest match "
+                f"{_when(self.newest)}")
 
 
 def _run_line(run):

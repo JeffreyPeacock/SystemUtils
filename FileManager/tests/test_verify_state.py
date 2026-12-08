@@ -1,7 +1,7 @@
 """#121 -- verify-db records when each row was last verified.
 
 The state is one column of `files`, `last_verified`: the time of the last read
-that matched, or NULL. Only `verify-db` adds the column and writes it. The
+that matched, -1 when the last read failed, or NULL when not yet verified. Only `verify-db` adds the column and writes it. The
 baseline (md5sum, size, last_modified, path) is never written by a verify. A
 trigger clears the column when `scan` or `audit-db` rewrites the row.
 """
@@ -17,6 +17,7 @@ import pytest
 
 from src import file_ops
 from src.db import (
+    VERIFY_FAILED,
     audit_db,
     ensure_verify_state,
     initialize_db,
@@ -49,8 +50,9 @@ def _columns(db_path: str) -> list[str]:
 
 
 def _verified(db_path: str) -> int:
+    """The rows whose last read matched."""
     return _rows(db_path, "SELECT COUNT(*) FROM files "
-                          "WHERE last_verified IS NOT NULL")[0][0]
+                          "WHERE last_verified > 0")[0][0]
 
 
 def corrupt_in_place(path: Path) -> None:
@@ -96,7 +98,7 @@ def test_initialize_db_does_not_add_the_column(tmp_path):
 # -- the outcomes ------------------------------------------------------------------
 
 
-def test_only_a_match_is_recorded_as_verified(scanned):
+def test_a_failure_is_minus_one_and_only_a_match_is_a_time(scanned):
     tree, db_path = scanned
     corrupt_in_place(tree / "b.txt")
     (tree / "c.txt").unlink()
@@ -107,11 +109,12 @@ def test_only_a_match_is_recorded_as_verified(scanned):
 
     when = last_verified_of(db_path, str(tree / "a.txt"))
     assert started <= when <= finished
-    assert last_verified_of(db_path, str(tree / "b.txt")) is None
-    assert last_verified_of(db_path, str(tree / "c.txt")) is None
+    assert VERIFY_FAILED == -1
+    assert last_verified_of(db_path, str(tree / "b.txt")) == -1, "mismatch"
+    assert last_verified_of(db_path, str(tree / "c.txt")) == -1, "unreadable"
 
 
-def test_a_failed_read_clears_an_earlier_match(scanned):
+def test_a_failed_read_replaces_an_earlier_match(scanned):
     """A row that matched once and then fails is not verified any more."""
     tree, db_path = scanned
     verify_db(db_path, 2)
@@ -121,8 +124,21 @@ def test_a_failed_read_clears_an_earlier_match(scanned):
 
     verify_db(db_path, 2)
 
+    assert last_verified_of(db_path, str(tree / "a.txt")) == -1
+    assert last_verified_of(db_path, str(tree / "b.txt")) == -1
+
+
+def test_a_rewrite_of_a_failed_row_makes_it_not_yet_verified(scanned):
+    """New contents were never read: NULL, not -1."""
+    tree, db_path = scanned
+    (tree / "a.txt").unlink()
+    verify_db(db_path, 2)
+    assert last_verified_of(db_path, str(tree / "a.txt")) == -1
+    (tree / "a.txt").write_text("back again")
+
+    scan(str(tree), db_path, 2)
+
     assert last_verified_of(db_path, str(tree / "a.txt")) is None
-    assert last_verified_of(db_path, str(tree / "b.txt")) is None
 
 
 def test_a_second_match_moves_the_time_forward(scanned):
@@ -164,9 +180,11 @@ def test_the_order_queries_use_the_index(scanned):
              for sql, params in (
         ("SELECT id FROM files WHERE last_verified IS NULL "
          "AND path IS NOT NULL AND id > ? ORDER BY id LIMIT 10", (0,)),
-        ("SELECT id FROM files WHERE last_verified < ? "
-         "AND (last_verified, id) > (?, ?) ORDER BY last_verified, id "
-         "LIMIT 10", (9, -1, 0)),
+        ("SELECT id FROM files WHERE last_verified = ? "
+         "AND path IS NOT NULL AND id > ? ORDER BY id LIMIT 10", (-1, 0)),
+        ("SELECT id FROM files WHERE last_verified >= 0 "
+         "AND last_verified < ? AND (last_verified, id) > (?, ?) "
+         "ORDER BY last_verified, id LIMIT 10", (9, -1, 0)),
     )]
     for plan in plans:
         assert "files_last_verified" in plan, plan

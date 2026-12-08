@@ -83,8 +83,8 @@ def test_a_database_with_no_runs(run_cli, db_path, tree):
     scan(str(tree), db_path, 1)
     out = _status(run_cli, db_path)
     rows, size = _files_totals(db_path)
-    assert (f"  total: {rows} rows, {size} bytes, {rows} not verified; "
-            f"oldest match never, newest match never") in out
+    assert (f"  total: {rows} rows, {size} bytes, {rows} not yet verified, "
+            f"0 failed; oldest match never, newest match never") in out
     assert "no scan recorded" in out
     assert "no run recorded" in out
 
@@ -107,7 +107,8 @@ def test_one_complete_verify_run(run_cli, db_path, tree):
     assert verify["ended"] >= verify["started"]
 
     out = _status(run_cli, db_path)
-    assert f"  total: {rows} rows, {size} bytes, 0 not verified;" in out
+    assert (f"  total: {rows} rows, {size} bytes, 0 not yet verified, "
+            f"0 failed;") in out
     assert "oldest match never" not in out
     assert "last 2 run(s):" in out
     assert "verify-db (every row)" in out and "(complete)" in out
@@ -213,8 +214,8 @@ def test_the_totals_equal_the_files_table(run_cli, db_path, tree):
     assert f"  {tree / 'b' / 'c'}: 1 rows" in out
 
 
-def test_mismatched_and_unreadable_files_are_not_verified(run_cli, db_path,
-                                                          tree):
+def test_mismatched_and_unreadable_files_are_counted_as_failed(run_cli,
+                                                               db_path, tree):
     _scan(run_cli, db_path, tree)
     before = (tree / "a" / "one").stat()
     (tree / "a" / "one").write_text("A/ONE" * 5)
@@ -223,14 +224,15 @@ def test_mismatched_and_unreadable_files_are_not_verified(run_cli, db_path,
     _cli(run_cli, db_path, "verify-db")
     out = _status(run_cli, db_path)
     rows, size = _files_totals(db_path)
-    assert f"  total: {rows} rows, {size} bytes, 2 not verified;" in out
+    assert (f"  total: {rows} rows, {size} bytes, 0 not yet verified, "
+            f"2 failed;") in out
     run = recent_runs(db_path, 1)[0]
     assert (run["matched"], run["mismatched"], run["unreadable"]) == (2, 1, 1)
     conn = sqlite3.connect(db_path)
     try:
         (matched_bytes,) = conn.execute(
             "SELECT SUM(size) FROM files "
-            "WHERE last_verified IS NOT NULL").fetchone()
+            "WHERE last_verified > 0").fetchone()
     finally:
         conn.close()
     assert 0 < matched_bytes < size
@@ -346,8 +348,8 @@ def test_the_oldest_match_ignores_an_older_failure(db_path):
     record_verify_results(db_path, [("/g/a", "m", "matched", 200_000),
                                     ("/g/b", "m", "unreadable", 100_000)])
     lines = report_verify_status(db_path)
-    assert (f"  /g: 2 rows, 2 bytes, 1 not verified; oldest match "
-            f"{_when(200_000)}, newest match {_when(200_000)}") in lines
+    assert (f"  /g: 2 rows, 2 bytes, 0 not yet verified, 1 failed; oldest "
+            f"match {_when(200_000)}, newest match {_when(200_000)}") in lines
 
 
 @pytest.mark.parametrize("prefix", [None, "/p"])

@@ -1620,12 +1620,13 @@ run could not continue where the last one stopped. But `verify-db` must never
 write the baseline: a verify that repaired a stored checksum on a mismatch
 would destroy the evidence and pass on its second run (#50).
 
-**Decision.** One column on `files`, `last_verified INTEGER`: the time in
-milliseconds since the epoch of the last read whose checksum matched. NULL
-means not verified: never read, the last read did not match or could not read
-the file, or the row changed after the read. The owner decided on 2026-12-07
-that state about a file goes in the file's row, unless there is a strong case
-otherwise.
+**Decision.** One column on `files`, `last_verified INTEGER`, with three kinds
+of value. A time in milliseconds since the epoch means the last read matched.
+-1 means the last read failed: a mismatch, or a file that could not be read.
+NULL means not yet verified: the row was never read, or it changed after the
+read. The owner decided on 2026-12-07 that state about a file goes in the
+file's row, unless there is a strong case otherwise, and that a failure is -1
+and not NULL, because NULL says "not yet".
 
 - The column is not the baseline. A verify writes only `last_verified`, never
   `md5sum`, `size`, `last_modified` or `path`.
@@ -1655,9 +1656,12 @@ otherwise.
   kept rows for files that were gone. Its reason, that a verify then never
   writes `files`, protected the table and not the baseline columns. The owner
   replaced it with the column.
-- *A second column for the outcome.* A mismatch or an unreadable file is
-  reported in the run's output and counted in `runs` (#124). The order of
-  #122 reads a failed row early without it.
+- *NULL for a failure.* The first version of the column used NULL for both
+  "not yet" and "failed". The report could not count failures, and a failed
+  row came early in the order only because of the row id order.
+- *A second column for the outcome.* -1 carries the failure in the same
+  column. Whether it was a mismatch or an unreadable file is in the run's
+  output and in `runs` (#124). The time of the failure is not kept.
 - *Clearing the column in `store_file_info`.* The column does not exist until
   the first verify, and any other writer would have to do the same.
 
@@ -1676,16 +1680,17 @@ run started again at the first path.
 work first, so repeated runs cover every row in scope with no state outside
 the database.
 
-- The order is: rows not verified (`last_verified` NULL) by row id, then the
-  oldest match, with the row id as the tie-break. A run reads the NULL rows in
-  id order, so a row that failed is behind the point where the last run
-  stopped, and the next run reads it before the rows never read. This tells
-  the operator early whether a failure is still there.
-- A row verified at or after the run's start is left out of the run. Each
+- The order is: rows whose last read failed (`last_verified` -1) by row id,
+  then rows not yet verified (NULL) by row id, then the oldest match, with the
+  row id as the tie-break. The #121 rule says that a failure stays first in
+  line until a read matches. This tells the operator early whether a failure
+  is still there.
+- A row that matched at or after the run's start is left out of the run. Each
   verified row moves to the end of the order, and without this filter a run
-  would read it again. A row that fails becomes NULL, but the run has already
-  passed it. The pages are keyset pages: by id for the NULL rows, and by
-  (last_verified, id) for the others, both through the index on
+  would read it again. A row that fails becomes -1, but the run has already
+  passed it: either the -1 group is done, or the row's id is behind the page.
+  The pages are keyset pages: by id for the -1 and the NULL rows, and by
+  (last_verified, id) for the matches, all through the index on
   `last_verified`.
 - The run asks `RunControl.reason` before it takes each file. On a stop it
   cancels the futures that have not started, finishes the files being read,
@@ -1706,9 +1711,9 @@ the database.
   and the operator's window has slack.
 - *Rows by path.* The first version ordered the rows never verified by path.
   That needs the path in the index, and the path is the largest field.
-- *A group of failed rows ahead of the rest.* The first version had one, from
-  a `last_result` column in its state table. With one column, the id order
-  puts the failures first in practice, and #121 dropped the outcome.
+- *Never-verified rows before failed rows.* The ticket put never-verified rows
+  first. The #121 rule says that a failed row stays first in line, and the
+  failed rows are few.
 - *A resume point kept as a path.* The order moves as rows are verified, so a
   position in it would go stale. The verify state is the resume point.
 
@@ -1788,13 +1793,15 @@ verify state and the scan checkpoints.
   sizes of the files it hashed.
 - `report-verify-status` groups the rows by their first `--depth`
   directories, or takes `--prefix` as one group. For each group: rows, bytes,
-  rows not verified, and the oldest and newest match. The mismatches and the
-  unreadable files of each run are counted in `runs`. The total line adds up the groups, so it equals the files
+  rows not yet verified, rows whose last read failed, and the oldest and
+  newest match. Whether a failure was a mismatch or an unreadable file is
+  counted for each run in `runs`. The total line adds up the groups, so it equals the files
   table in scope, and a wrapper needs no SQL of its own to size a run.
 - It then lists each list of scan paths with its last complete walk and the
   checkpoint of an unfinished walk, and the last `--runs` runs.
 - The report reads only the database. A database with no `last_verified`
-  column and no `runs` table reports every row as not verified and no runs.
+  column and no `runs` table reports every row as not yet verified and no
+  runs.
 
 **A name that is not valid UTF-8.** sqlite3 cannot bind such a name as text
 (#83). The scan checkpoint of #123 and the run record store a path as its

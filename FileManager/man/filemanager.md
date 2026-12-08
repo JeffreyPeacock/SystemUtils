@@ -188,24 +188,24 @@ require *path*. The six actions that compare checksums, which are **scan**,
   recorded checksum, size or time:** a verify that repaired the baseline on a mismatch
   would destroy the only evidence of corruption and would pass on its second run. The
   one thing it writes is the *last_verified* column of each row it read: the time when
-  the checksum matched, and empty (NULL) for a mismatch or a file it could not read. A
-  **scan** or **audit-db** that rewrites a row empties the column, because its new
-  checksum was never verified. A database that was never verified has no such column
-  until the first **verify-db**. Three outcomes, never two — matched, mismatched, could
-  not read — and an unreadable file is **not** a pass. A recorded path that is not a
-  regular file is not opened, and is reported as unreadable; **audit-db** removes such
-  rows. Scope a long run with **--prefix**; verifying millions of recorded files takes
-  hours.
+  the checksum matched, and -1 for a mismatch or a file it could not read. An empty
+  column (NULL) means the row is not yet verified. A **scan** or **audit-db** that
+  rewrites a row empties the column, because its new checksum was never verified. A
+  database that was never verified has no such column until the first **verify-db**.
+  Three outcomes, never two — matched, mismatched, could not read — and an unreadable
+  file is **not** a pass. A recorded path that is not a regular file is not opened, and
+  is reported as unreadable; **audit-db** removes such rows. Scope a long run with
+  **--prefix**; verifying millions of recorded files takes hours.
 
-  The rows are read oldest work first: rows not verified, in the order they were
-  recorded; then the oldest matches. A row whose last read failed is not verified, so it
-  comes before the rows that were never read. A run reads each row at most once. So
-  repeated runs with **--max-runtime** cover every row in scope, and no state is kept
-  outside the database. When the budget ends, or on SIGTERM or SIGINT, the run takes no
-  new file, finishes the files it is reading, records them and exits 6. A second signal
-  acts as it did before the run. The summary gives the number of rows in scope that have
-  no match recorded since the run started. **Exits 4 on a mismatch, 3 on an unreadable
-  file, 6 on a stop,** and 4 wins over 3, which wins over 6.
+  The rows are read oldest work first: rows whose last read failed; then rows not yet
+  verified, in the order they were recorded; then the oldest matches. A run reads each
+  row at most once. So repeated runs with **--max-runtime** cover every row in scope,
+  and no state is kept outside the database. When the budget ends, or on SIGTERM or
+  SIGINT, the run takes no new file, finishes the files it is reading, records them and
+  exits 6. A second signal acts as it did before the run. The summary gives the number
+  of rows in scope that have no match recorded since the run started. **Exits 4 on a
+  mismatch, 3 on an unreadable file, 6 on a stop,** and 4 wins over 3, which wins over
+  6.
 
 - **report-duplicate-sizes**
 
@@ -218,16 +218,16 @@ require *path*. The six actions that compare checksums, which are **scan**,
 - **report-verify-status**
 
   How much of the database was verified, and when. For each directory at **--depth**
-  (default 1), or for **--prefix** as one group: the rows, the bytes, the rows not
-  verified, and the oldest and newest match. A row is not verified when it was never
-  read, when its last read did not match or could not read the file, or when it changed
-  after the read. A total line follows, and it equals the rows and the bytes of the
-  database in scope. Then each list of scan paths, with the time of its last complete
-  walk and, for an unfinished walk, where it stopped. Then the last **--runs** (default
-  10) runs of **scan** and **verify-db**. Every run of those two actions is recorded in
-  the database when it starts and when it ends: its scope, its budget, how it ended
-  (complete, time budget, signal or error), what it read, and where a stopped scan
-  resumes. A run with no end did not finish. Reads only the database.
+  (default 1), or for **--prefix** as one group: the rows, the bytes, the rows not yet
+  verified, the rows whose last read failed, and the oldest and newest match. A row is
+  not yet verified when it was never read, or when it changed after the read. A total
+  line follows, and it equals the rows and the bytes of the database in scope. Then each
+  list of scan paths, with the time of its last complete walk and, for an unfinished
+  walk, where it stopped. Then the last **--runs** (default 10) runs of **scan** and
+  **verify-db**. Every run of those two actions is recorded in the database when it
+  starts and when it ends: its scope, its budget, how it ended (complete, time budget,
+  signal or error), what it read, and where a stopped scan resumes. A run with no end
+  did not finish. Reads only the database.
 
 - **report-files-for-prefix** **--prefix** *prefix*
 

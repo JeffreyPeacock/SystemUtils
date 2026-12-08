@@ -1,9 +1,9 @@
 """#122 -- verify-db stops at a time budget or a signal, and the next run
 continues with the oldest work.
 
-The order: rows not verified (by row id), then the oldest match. A row whose
-last read failed is not verified, so it comes before the rows never read. A
-run reads a row at most once. A run that stops early
+The order: rows whose last read failed (-1, by row id), then rows not yet
+verified (NULL, by row id), then the oldest match. A run reads a row at most
+once. A run that stops early
 exits 6, unless a mismatch (4) or an unreadable file (3) wins.
 """
 
@@ -79,7 +79,7 @@ def read_order(monkeypatch):
 
 
 def _state(db_path: str) -> dict[str, int]:
-    """last_verified of each verified row."""
+    """last_verified of each row read: a time, or -1 for a failure."""
     conn = sqlite3.connect(db_path)
     try:
         return dict(conn.execute(
@@ -221,13 +221,13 @@ def test_a_run_reads_each_row_once_across_pages(tmp_path):
     ensure_verify_state(db_path)
     record_verify_results(db_path, [
         (f"/p/{n:02}", "m", "matched" if n % 2 else "unreadable", 200 - n // 4)
-        for n in range(10)])
+        for n in range(1, 10)])
 
-    # Matched: 01 and 03 at 200, 05 and 07 at 199, 09 at 198. The others are
-    # not verified and come first, by row id (the insert order here).
+    # Failed: 02, 04, 06, 08. Not yet verified: 00 and 10. Matched: 01 and 03
+    # at 200, 05 and 07 at 199, 09 at 198. Ids are the insert order here.
     rows = [path for path, _ in iter_verify_order(db_path, 1000,
                                                     page_size=2)]
-    assert rows == ["/p/00", "/p/02", "/p/04", "/p/06", "/p/08", "/p/10",
+    assert rows == ["/p/02", "/p/04", "/p/06", "/p/08", "/p/00", "/p/10",
                     "/p/09", "/p/05", "/p/07", "/p/01", "/p/03"]
     assert [path for path, _ in iter_verify_order(db_path, 200,
                                                     page_size=2)] == \

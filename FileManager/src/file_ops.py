@@ -587,8 +587,8 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None, control=None):
     have destroyed the only evidence of corruption on its first.
 
     The one write is the verify state (#121): the `last_verified` column of
-    each row read, the time for a match and NULL for any other outcome, in
-    batches of VERIFY_STATE_BATCH rows. The results of the files finished
+    each row read, the time for a match and -1 (VERIFY_FAILED) for any other
+    outcome, in batches of VERIFY_STATE_BATCH rows. The results of the files finished
     before an exception are still written.
 
     Args:
@@ -603,8 +603,9 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None, control=None):
             are cancelled, the files being read are finished and recorded,
             and `tally.stopped` says why.
 
-    The rows are read oldest work first (#122): rows not verified, then the
-    oldest match (`db.iter_verify_order`). Repeated runs
+    The rows are read oldest work first (#122): rows whose last read failed,
+    then rows not yet verified, then the oldest match
+    (`db.iter_verify_order`). Repeated runs
     with a time budget therefore cover every row in scope.
 
     Returns:

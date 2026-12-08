@@ -296,11 +296,16 @@ VERIFY_MATCHED = 'matched'
 VERIFY_MISMATCHED = 'mismatched'
 VERIFY_UNREADABLE = 'unreadable'
 
-# The verify state is one column of `files` (#121): `last_verified`, the time
-# in ms since the epoch of the last read whose checksum matched the stored
-# one. NULL means not verified: never read, the last read did not match or
-# could not read the file, or the row changed after the read. State about a
-# file belongs in the file's row (owner decision, 2026-12-07).
+# `last_verified` of a row whose last read failed: a mismatch or a file that
+# could not be read. Below every time, so it is never taken for a match.
+VERIFY_FAILED = -1
+
+# The verify state is one column of `files` (#121), `last_verified`:
+#   - a time in ms since the epoch: the last read matched the stored checksum;
+#   - VERIFY_FAILED (-1): the last read did not match or could not read it;
+#   - NULL: not yet verified, because the row was never read or it changed
+#     after the read.
+# State about a file belongs in the file's row (owner decision, 2026-12-07).
 #
 # The column is not part of the baseline that a verify tests. A verify never
 # writes `md5sum`, `size`, `last_modified` or `path`: a verify that repaired a
@@ -365,7 +370,7 @@ def record_verify_results(db_path, results):
             since the epoch) tuples.
 
     A match sets `last_verified` to the time. Any other outcome sets it to
-    NULL: the row is not verified, even if an earlier read matched.
+    VERIFY_FAILED, even if an earlier read matched.
 
     A row is written only if `files` still holds that path with the checksum
     that was verified. A scan that rehashed the file while it was being
@@ -374,7 +379,7 @@ def record_verify_results(db_path, results):
 
     Only `last_verified` is written. The baseline columns are not.
     """
-    rows = [(when if outcome == VERIFY_MATCHED else None, path, md5)
+    rows = [(when if outcome == VERIFY_MATCHED else VERIFY_FAILED, path, md5)
             for path, md5, outcome, when in results]
 
     def work(conn):
@@ -394,27 +399,30 @@ def _prefix_clause(prefix):
     return " AND path LIKE ?", (f"{prefix}%",)
 
 
-def _not_verified_page(db_path, prefix, after, limit):
-    """(id, path, md5sum) of rows not verified, by id, after the id `after`."""
+def _by_id_page(db_path, prefix, state, after, limit):
+    """(id, path, md5sum) of rows whose `last_verified` is `state` (NULL when
+    None), by id, after the id `after`."""
     clause, params = _prefix_clause(prefix)
+    condition = ("last_verified IS NULL" if state is None
+                 else "last_verified = ?")
     return _read_all(
         db_path,
-        "SELECT id, path, md5sum FROM files "
-        "WHERE last_verified IS NULL AND path IS NOT NULL AND id > ?"
-        + clause + " ORDER BY id LIMIT ?",
-        (after, *params, limit),
+        f"SELECT id, path, md5sum FROM files WHERE {condition} "
+        "AND path IS NOT NULL AND id > ?" + clause + " ORDER BY id LIMIT ?",
+        (*(() if state is None else (state,)), after, *params, limit),
         description="read a page of rows not verified",
     )
 
 
 def _verified_page(db_path, prefix, before_ms, after, limit):
-    """(id, path, md5sum, last_verified) of rows verified before `before_ms`,
-    oldest first, after the (last_verified, id) key `after`."""
+    """(id, path, md5sum, last_verified) of rows that matched before
+    `before_ms`, oldest first, after the (last_verified, id) key `after`."""
     clause, params = _prefix_clause(prefix)
     return _read_all(
         db_path,
         "SELECT id, path, md5sum, last_verified FROM files "
-        "WHERE last_verified < ? AND (last_verified, id) > (?, ?)"
+        "WHERE last_verified >= 0 AND last_verified < ? "
+        "AND (last_verified, id) > (?, ?)"
         + clause + " ORDER BY last_verified, id LIMIT ?",
         (before_ms, *after, *params, limit),
         description="read a page of verified rows",
@@ -425,14 +433,15 @@ def iter_verify_order(db_path, before_ms, prefix=None,
                       page_size=VERIFY_PAGE_SIZE):
     """Every (path, md5sum) to verify, in the order of #122, a page at a time.
 
-    1. Rows not verified, by row id. This puts the rows whose last read
-       failed before the rows never read: a run reads in id order, so the
-       failures are behind the point where the last run stopped.
-    2. Rows verified, oldest first, ties by row id.
+    1. Rows whose last read failed (VERIFY_FAILED), by row id: a failure
+       stays first in line until a read matches.
+    2. Rows not yet verified (NULL), by row id.
+    3. Rows that matched, oldest first, ties by row id.
 
-    A row verified at `before_ms` or later is left out: this run already
-    verified it. A row that fails in this run is NULL again, but the run has
-    already passed it. So a row is read at most once per run.
+    A row that matched at `before_ms` or later is left out: this run already
+    verified it. A row that fails in this run becomes VERIFY_FAILED after the
+    run has passed that group, or within it at an id already passed. So a row
+    is read at most once per run.
 
     `ensure_verify_state` must have run first. Rows with a NULL path come
     before everything when no prefix is given, as in `iter_recorded_checksums`.
@@ -443,13 +452,14 @@ def iter_verify_order(db_path, before_ms, prefix=None,
             "SELECT path, md5sum FROM files WHERE path IS NULL",
             description="read recorded checksums with no path",
         )
-    after_id = 0
-    while True:
-        page = _not_verified_page(db_path, prefix, after_id, page_size)
-        yield from ((path, md5) for _, path, md5 in page)
-        if len(page) < page_size:
-            break
-        after_id = page[-1][0]
+    for state in (VERIFY_FAILED, None):
+        after_id = 0
+        while True:
+            page = _by_id_page(db_path, prefix, state, after_id, page_size)
+            yield from ((path, md5) for _, path, md5 in page)
+            if len(page) < page_size:
+                break
+            after_id = page[-1][0]
     after_key = (-1, 0)
     while True:
         page = _verified_page(db_path, prefix, before_ms, after_key, page_size)
@@ -463,7 +473,8 @@ def count_not_verified_since(db_path, since_ms, prefix=None):
     """The rows under `prefix` with no match recorded at `since_ms` or later.
 
     After a run that started at `since_ms`, this is the work left: rows not
-    verified and rows verified before the run (#122). `ensure_verify_state`
+    yet verified, rows whose last read failed, and rows that matched before
+    the run (#122). `ensure_verify_state`
     must have run first.
     """
     clause, params = _prefix_clause(prefix)
@@ -478,8 +489,9 @@ def count_not_verified_since(db_path, since_ms, prefix=None):
 
 
 def last_verified_of(db_path, path):
-    """`last_verified` for `path`: ms since the epoch, or None when the row
-    is not verified, has no row, or the database has no such column yet."""
+    """`last_verified` for `path`: ms since the epoch, VERIFY_FAILED, or None
+    when the row is not yet verified, has no row, or the database has no such
+    column yet."""
     def work(conn):
         if not _has_last_verified(conn):
             return None
@@ -632,8 +644,8 @@ def finish_run(db_path, run_id, ended_ms, ended_as, counts):
 
 
 def bytes_verified_since(db_path, since_ms, prefix=None):
-    """The recorded size of the rows verified (matched) at `since_ms` or
-    later.
+    """The recorded size of the rows that matched at `since_ms` or later.
+    VERIFY_FAILED is below every time, so a failed row is not counted.
 
     Called after `verify_db`, which adds the column first.
     """
@@ -689,8 +701,8 @@ def scan_walks(db_path):
 
 def verify_status_page(db_path, prefix, after, limit=VERIFY_PAGE_SIZE):
     """(path, size, last_verified) for up to `limit` rows by path, after the
-    path `after` (#124). A row not verified, or a database without the
-    column, gives None for `last_verified`."""
+    path `after` (#124). A database without the column gives None for
+    `last_verified`."""
     def work(conn):
         clause, params = _prefix_clause(prefix)
         if after is not None:
