@@ -57,15 +57,6 @@ def recorded(db_path: str) -> set[str]:
         conn.close()
 
 
-def tables(db_path: str) -> set[str]:
-    conn = sqlite3.connect(db_path)
-    try:
-        return {name for (name,) in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table'")}
-    finally:
-        conn.close()
-
-
 class StopAfter(RunControl):
     """A control that stops once `files` files have been processed."""
 
@@ -255,13 +246,16 @@ def test_a_partial_scan_removes_no_row_it_did_not_reach(tree, db_path,
     assert tally.removed_below_min_size == 0
 
 
-def test_initialize_db_does_not_create_the_checkpoint_table(db_path):
-    assert "scan_state" not in tables(db_path)
-
-
-def test_a_complete_scan_creates_no_checkpoint_table(tree, db_path):
+def test_a_complete_scan_leaves_no_checkpoint(tree, db_path):
+    """The table is part of schema version 1 (#121); a complete pass leaves
+    no row in it."""
     scan_paths(db_path, [tree])
-    assert "scan_state" not in tables(db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM scan_state").fetchone() \
+            == (0,)
+    finally:
+        conn.close()
 
 
 # -- the command line ---------------------------------------------------------------

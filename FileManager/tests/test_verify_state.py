@@ -1,9 +1,11 @@
 """#121 -- verify-db records when each row was last verified.
 
 The state is one column of `files`, `last_verified`: the time of the last read
-that matched, -1 when the last read failed, or NULL when not yet verified. Only `verify-db` adds the column and writes it. The
-baseline (md5sum, size, last_modified, path) is never written by a verify. A
-trigger clears the column when `scan` or `audit-db` rewrites the row.
+that matched, -1 when the last read failed, or NULL when not yet verified. Only
+`verify-db` writes it. The baseline (md5sum, size, last_modified, path) is
+never written by a verify. A trigger clears the column when `scan` or
+`audit-db` rewrites the row. The migration that adds the column is tested in
+tests/test_schema_migration.py.
 """
 
 from __future__ import annotations
@@ -19,7 +21,6 @@ from src import file_ops
 from src.db import (
     VERIFY_FAILED,
     audit_db,
-    ensure_verify_state,
     initialize_db,
     last_verified_of,
     record_verify_results,
@@ -38,15 +39,6 @@ def _rows(db_path: str, sql: str, params: tuple = ()) -> list[tuple]:
 def _baseline(db_path: str) -> list[tuple]:
     return _rows(db_path, "SELECT id, md5sum, size, last_modified, path "
                           "FROM files ORDER BY path")
-
-
-def _schema(db_path: str) -> set[str]:
-    return {name for (name,) in _rows(
-        db_path, "SELECT name FROM sqlite_master")}
-
-
-def _columns(db_path: str) -> list[str]:
-    return [row[1] for row in _rows(db_path, "PRAGMA table_info(files)")]
 
 
 def _verified(db_path: str) -> int:
@@ -84,15 +76,6 @@ def test_a_mismatch_does_not_change_the_baseline(scanned):
 
     assert verify_db(db_path, 2).mismatched == 1
     assert _baseline(db_path) == before
-
-
-def test_initialize_db_does_not_add_the_column(tmp_path):
-    """Every action runs initialize_db, and a report on a database its user
-    cannot write must still run. Only verify-db adds the column."""
-    db_path = str(tmp_path / "x.db")
-    initialize_db(db_path)
-    assert "last_verified" not in _columns(db_path)
-    assert "last_verified_on_change" not in _schema(db_path)
 
 
 # -- the outcomes ------------------------------------------------------------------
@@ -150,31 +133,10 @@ def test_a_second_match_moves_the_time_forward(scanned):
     assert last_verified_of(db_path, str(tree / "a.txt")) > first
 
 
-def test_a_database_without_the_column_verifies(scanned):
-    """An existing database: every row counts as never verified."""
-    tree, db_path = scanned
-    assert "last_verified" not in _columns(db_path)
-    assert last_verified_of(db_path, str(tree / "a.txt")) is None
-
-    assert verify_db(db_path, 2).matched == 3
-    assert "last_verified" in _columns(db_path)
-    assert {"last_verified_on_change", "files_last_verified"} <= \
-        _schema(db_path)
-    assert last_verified_of(db_path, str(tree / "a.txt")) is not None
-
-
-def test_adding_the_column_twice_is_harmless(scanned):
-    _, db_path = scanned
-    ensure_verify_state(db_path)
-    ensure_verify_state(db_path)
-    assert _columns(db_path).count("last_verified") == 1
-
-
 def test_the_order_queries_use_the_index(scanned):
     """The index holds last_verified and the row id, not the path, and the
     order of #122 reads through it rather than sorting the table."""
     _, db_path = scanned
-    ensure_verify_state(db_path)
     plans = [" ".join(row[3] for row in _rows(db_path, "EXPLAIN QUERY PLAN "
                                               + sql, params))
              for sql, params in (
@@ -245,7 +207,6 @@ def test_a_result_for_a_checksum_the_row_no_longer_holds_is_not_written(
     """A scan rehashed the file while it was being verified: the verify read
     the old checksum and must not record a pass for the new one."""
     tree, db_path = scanned
-    ensure_verify_state(db_path)
     path = str(tree / "a.txt")
     record_verify_results(db_path, [(path, "0" * 32, "matched", 1),
                                     (str(tree / "gone"), None, "matched", 1)])
@@ -303,6 +264,5 @@ def test_a_row_with_no_path_gets_no_state(scanned):
     """The schema allows a NULL path. verify-db reports such a row as
     unreadable, and there is no path to record its state under."""
     tree, db_path = scanned
-    ensure_verify_state(db_path)
     record_verify_results(db_path, [(None, None, "matched", 1)])
     assert _verified(db_path) == 0

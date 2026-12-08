@@ -20,7 +20,6 @@ import pytest
 
 from src import file_ops, main as main_module
 from src.db import (
-    ensure_verify_state,
     initialize_db,
     iter_verify_order,
     record_verify_results,
@@ -218,7 +217,6 @@ def test_a_run_reads_each_row_once_across_pages(tmp_path):
             "INSERT INTO files (md5sum, size, last_modified, path) "
             "VALUES ('m', 1, 1, ?)", [(f"/p/{n:02}",) for n in range(11)])
     conn.close()
-    ensure_verify_state(db_path)
     record_verify_results(db_path, [
         (f"/p/{n:02}", "m", "matched" if n % 2 else "unreadable", 200 - n // 4)
         for n in range(1, 10)])
@@ -245,7 +243,6 @@ def test_a_row_with_no_path_is_read_once(tmp_path):
             "INSERT INTO files (md5sum, size, last_modified, path) "
             "VALUES ('m', 1, 1, ?)", [(None,), ("/p/a",)])
     conn.close()
-    ensure_verify_state(db_path)
     assert [path for path, _ in iter_verify_order(db_path, 1000)] == \
         [None, "/p/a"]
 

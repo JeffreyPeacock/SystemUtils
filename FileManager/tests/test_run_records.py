@@ -336,7 +336,7 @@ def test_a_run_counts_only_the_bytes_it_verified(run_cli, db_path, tree):
 
 
 def test_the_oldest_match_ignores_an_older_failure(db_path):
-    from src.db import ensure_verify_state, record_verify_results
+    from src.db import record_verify_results
     from src.reporting import _when
     conn = sqlite3.connect(db_path)
     with conn:
@@ -344,7 +344,6 @@ def test_the_oldest_match_ignores_an_older_failure(db_path):
             "INSERT INTO files (md5sum, size, last_modified, path) "
             "VALUES ('m', 1, 1, ?)", [("/g/a",), ("/g/b",)])
     conn.close()
-    ensure_verify_state(db_path)
     record_verify_results(db_path, [("/g/a", "m", "matched", 200_000),
                                     ("/g/b", "m", "unreadable", 100_000)])
     lines = report_verify_status(db_path)

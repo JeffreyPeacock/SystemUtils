@@ -1,6 +1,7 @@
 # src/db.py
 import logging
 import os
+import pwd
 import re
 import sqlite3
 import stat
@@ -13,7 +14,7 @@ from src.regular_files import (
     NotARegularFile, SkippedEntries, file_kind, require_regular_file,
     walk_regular_files,
 )
-from src.utils import get_file_mtime_in_ms
+from src.utils import display_path, get_file_mtime_in_ms
 
 MAX_RETRIES = 10  # Define a global variable for the number of retries
 RETRY_DELAY = 0.1  # Delay between retries in seconds
@@ -143,24 +144,172 @@ def count_below_min_size(db_path, min_size, prefix=None):
                      description="count rows below the minimum size")[0][0]
 
 
-def initialize_db(db_path):
+# -- schema version and migration (#121) ---------------------------------------
+#
+# The version is `PRAGMA user_version`. Version 0 is every database made
+# before the version existed: `files`, and on a database used by `main`
+# between PR #127 and PR #131, the `verify_state` table, `scan_state` and
+# `runs`. Version 1 is the schema below.
+#
+# `initialize_db` runs before every action (owner decision, 2026-12-07). It
+# brings an older database to SCHEMA_VERSION in one transaction, and it
+# refuses a database it cannot migrate or does not know. Every other function
+# here can then assume the current schema.
+SCHEMA_VERSION = 1
+
+FILES_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS files (
+        id INTEGER PRIMARY KEY,
+        md5sum TEXT,
+        size INTEGER,
+        last_modified INTEGER,
+        path TEXT UNIQUE
+    )
+"""
+
+
+class SchemaProblem(Exception):
+    """The database cannot be used at its schema version. The message is for
+    the operator, and names what blocks the run."""
+
+
+def _table_exists(conn, name):
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                        "AND name = ?", (name,)).fetchone() is not None
+
+
+def _migrate_to_1(conn):
+    """Version 0 to 1: `last_verified` with its trigger and index (#121),
+    `scan_state` (#123) and `runs` (#124).
+
+    Each step can run twice without harm: a database from the branch of PR
+    #131 already has the column, and one from `main` after PR #129 already
+    has the tables. A `verify_state` table from `main` after PR #127 is copied
+    into `last_verified` and dropped.
     """
-    Initialize the database by creating the necessary tables if they do not exist.
+    conn.execute(FILES_SCHEMA)
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(files)")]
+    if 'last_verified' not in columns:
+        conn.execute("ALTER TABLE files ADD COLUMN last_verified INTEGER")
+    for statement in LAST_VERIFIED_SCHEMA + (SCAN_STATE_SCHEMA, RUNS_SCHEMA):
+        conn.execute(statement)
+    if _table_exists(conn, 'verify_state'):
+        conn.execute(
+            "UPDATE files SET last_verified = (SELECT CASE v.last_result "
+            "WHEN 'matched' THEN v.last_verified ELSE ? END "
+            "FROM verify_state v WHERE v.path = files.path) "
+            "WHERE path IN (SELECT path FROM verify_state)", (VERIFY_FAILED,))
+        for statement in ("DROP TRIGGER IF EXISTS verify_state_on_change",
+                          "DROP TRIGGER IF EXISTS verify_state_on_delete",
+                          "DROP INDEX IF EXISTS verify_state_order",
+                          "DROP TABLE verify_state"):
+            conn.execute(statement)
+
+
+# MIGRATIONS[n] takes a database from version n - 1 to version n.
+MIGRATIONS = {1: _migrate_to_1}
+
+
+def _user_name(uid):
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return str(uid)
+
+
+def write_blockers(db_path):
+    """Each condition that stops this process writing the database, in
+    words. [] when none of them holds.
+
+    SQLite writes the file itself and creates its journal in the same
+    directory, so both must be writable, on a file system mounted for writes.
+    """
+    blockers = []
+    uid = os.geteuid()
+    user = f"user {_user_name(uid)} (uid {uid})"
+    directory = os.path.dirname(os.path.abspath(db_path))
+    if os.path.exists(db_path) and not os.access(
+            db_path, os.W_OK, effective_ids=os.access in os.supports_effective_ids):
+        info = os.stat(db_path)
+        blockers.append(
+            f"{user} cannot write {display_path(db_path)} (owner "
+            f"{_user_name(info.st_uid)}, mode "
+            f"{stat.S_IMODE(info.st_mode):04o})")
+    if not os.access(directory, os.W_OK | os.X_OK,
+                     effective_ids=os.access in os.supports_effective_ids):
+        blockers.append(
+            f"{user} cannot create files in {display_path(directory)} "
+            f"(SQLite writes its journal there)")
+    if os.statvfs(directory).f_flag & os.ST_RDONLY:
+        blockers.append(
+            f"{display_path(directory)} is on a read-only file system")
+    return blockers
+
+
+def initialize_db(db_path, announce=None):
+    """Check the schema version of the database and migrate it, before any
+    action reads or writes it (#121).
+
+    A new database is created at SCHEMA_VERSION. A database at
+    SCHEMA_VERSION is not written, so a report on a database its user cannot
+    write still runs.
 
     Args:
         db_path (str): The path to the database file.
+        announce (callable, optional): Given one line before a migration of an
+            existing database and one after. Building the index of a large
+            table takes time, and the operator must see why the run waits.
+
+    Raises:
+        SchemaProblem: the database is newer than this build knows, or it is
+            older and this process cannot write it. Nothing was changed.
     """
-    def work(conn):
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS files (
-                id INTEGER PRIMARY KEY,
-                md5sum TEXT,
-                size INTEGER,
-                last_modified INTEGER,
-                path TEXT UNIQUE
-            )
-        ''')
-    with_connection(db_path, work, commit=True, description="initialize the database")
+    def read(conn):
+        return (conn.execute("PRAGMA user_version").fetchone()[0],
+                _table_exists(conn, 'files'))
+    version, existing = with_connection(db_path, read,
+                                        description="read the schema version")
+    if version == SCHEMA_VERSION:
+        return
+    name = display_path(db_path)
+    if version > SCHEMA_VERSION:
+        raise SchemaProblem(
+            f"database {name} is at schema version {version}, and this build "
+            f"knows versions up to {SCHEMA_VERSION}.\n"
+            f"A newer FileManager migrated it. Use a build that knows schema "
+            f"version {version}.")
+    needs = (f"database {name} is at schema version {version}, and this "
+             f"build needs version {SCHEMA_VERSION}.")
+    blockers = write_blockers(db_path)
+    if blockers:
+        raise SchemaProblem(
+            needs + "\nThe migration must write to the database, and these "
+            "conditions prevent that:\n"
+            + "".join(f"  - {blocker}\n" for blocker in blockers)
+            + "Run any FileManager action once as a user who can write both "
+            "the database and its directory, then run this again.")
+
+    def migrate(conn):
+        conn.execute("BEGIN IMMEDIATE")
+        for target in range(version + 1, SCHEMA_VERSION + 1):
+            MIGRATIONS[target](conn)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    if existing and announce:
+        announce(f"migrating database {name} from schema version {version} "
+                 f"to {SCHEMA_VERSION}")
+    try:
+        with_connection(db_path, migrate, commit=True,
+                        description="migrate the database schema")
+    except sqlite3.OperationalError as exc:
+        if "database is locked" in str(exc):
+            raise
+        raise SchemaProblem(
+            needs + f"\nThe migration failed, and nothing was changed. "
+            f"SQLite said: {exc}") from exc
+    if existing and announce:
+        announce(f"database {name} is now at schema version {SCHEMA_VERSION}")
+
 
 def get_file_info(db_path, file_path):
     """
@@ -311,21 +460,17 @@ VERIFY_FAILED = -1
 # writes `md5sum`, `size`, `last_modified` or `path`: a verify that repaired a
 # stored checksum would destroy the evidence and pass on its second run (#50).
 #
-# `verify-db` adds the column, the trigger and the index before its first
-# write, and `initialize_db` does not: every action runs `initialize_db`, and
-# a report run on a database that its user can read but not write must still
-# work. A database without the column reads as "no row was ever verified".
+# The migration to schema version 1 adds the column, the trigger and the index
+# (`initialize_db`).
 #
 # The trigger keeps the state true when another action rewrites a row: the new
 # checksum was never verified. It is in the schema, so every writer obeys it,
-# including an older bundle and any writer added later. `store_file_info`
-# cannot clear the column itself, because the column does not exist until the
-# first verify.
+# including an older bundle, which knows nothing of the column, and any writer
+# added later.
 #
 # The index orders the work of #122. It holds `last_verified` and the row id
 # only, and the row id is the tie-break, so the path is not stored again.
 LAST_VERIFIED_SCHEMA = (
-    "ALTER TABLE files ADD COLUMN last_verified INTEGER",
     """
     CREATE TRIGGER IF NOT EXISTS last_verified_on_change
     AFTER UPDATE OF md5sum, size, last_modified, path ON files
@@ -338,27 +483,6 @@ LAST_VERIFIED_SCHEMA = (
     ON files (last_verified)
     """,
 )
-
-
-def _has_last_verified(conn):
-    """Whether `files` has the `last_verified` column."""
-    return any(column[1] == 'last_verified' for column in
-               conn.execute("PRAGMA table_info(files)"))
-
-
-def ensure_verify_state(db_path):
-    """Add the `last_verified` column, its trigger and its index if they are
-    missing (#121).
-
-    Called by `verify-db` before it writes, and not by `initialize_db`.
-    """
-    def work(conn):
-        if _has_last_verified(conn):
-            return
-        for statement in LAST_VERIFIED_SCHEMA:
-            conn.execute(statement)
-    with_connection(db_path, work, commit=True,
-                    description="add the last_verified column")
 
 
 def record_verify_results(db_path, results):
@@ -443,7 +567,7 @@ def iter_verify_order(db_path, before_ms, prefix=None,
     run has passed that group, or within it at an id already passed. So a row
     is read at most once per run.
 
-    `ensure_verify_state` must have run first. Rows with a NULL path come
+    Rows with a NULL path come
     before everything when no prefix is given, as in `iter_recorded_checksums`.
     """
     if not prefix:
@@ -474,8 +598,7 @@ def count_not_verified_since(db_path, since_ms, prefix=None):
 
     After a run that started at `since_ms`, this is the work left: rows not
     yet verified, rows whose last read failed, and rows that matched before
-    the run (#122). `ensure_verify_state`
-    must have run first.
+    the run (#122).
     """
     clause, params = _prefix_clause(prefix)
     (count,) = _read_all(
@@ -490,24 +613,16 @@ def count_not_verified_since(db_path, since_ms, prefix=None):
 
 def last_verified_of(db_path, path):
     """`last_verified` for `path`: ms since the epoch, VERIFY_FAILED, or None
-    when the row is not yet verified, has no row, or the database has no such
-    column yet."""
-    def work(conn):
-        if not _has_last_verified(conn):
-            return None
-        row = conn.execute(
-            "SELECT last_verified FROM files WHERE path = ?",
-            (path,)).fetchone()
-        return row[0] if row else None
-    return with_connection(db_path, work, description="read last_verified")
+    when the row is not yet verified or has no row."""
+    rows = _read_all(db_path, "SELECT last_verified FROM files WHERE path = ?",
+                     (path,), description="read last_verified")
+    return rows[0][0] if rows else None
 
 
 # Where a scan that stopped early resumes (#123), one row per exact list of
 # scan paths: a scan given other paths does not use it. `top_index` is the
 # position in that list of the path being walked, and `last_path` the last file
-# taken there, or NULL for its start. A complete pass deletes the row. Like
-# `last_verified`, it is created by the first action that writes it, not by
-# `initialize_db`.
+# taken there, or NULL for its start. A complete pass deletes the row.
 SCAN_STATE_SCHEMA = """
     CREATE TABLE IF NOT EXISTS scan_state (
         paths TEXT PRIMARY KEY,
@@ -534,16 +649,9 @@ def _unfs(value):
     return os.fsdecode(value) if isinstance(value, bytes) else value
 
 
-def _table_exists(conn, name):
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
-                        "AND name = ?", (name,)).fetchone() is not None
-
-
 def scan_checkpoint(db_path, paths):
     """(top_index, last_path) where the scan of `paths` resumes, or None."""
     def work(conn):
-        if not _table_exists(conn, 'scan_state'):
-            return None
         row = conn.execute(
             "SELECT top_index, last_path FROM scan_state WHERE paths = ?",
             (_fs(paths),)).fetchone()
@@ -554,7 +662,6 @@ def scan_checkpoint(db_path, paths):
 def save_scan_checkpoint(db_path, paths, top_index, last_path, when_ms):
     """Record where the scan of `paths` stopped (#123)."""
     def work(conn):
-        conn.execute(SCAN_STATE_SCHEMA)
         conn.execute(
             "INSERT INTO scan_state (paths, top_index, last_path, updated) "
             "VALUES (?, ?, ?, ?) ON CONFLICT(paths) DO UPDATE SET "
@@ -568,9 +675,7 @@ def save_scan_checkpoint(db_path, paths, top_index, last_path, when_ms):
 def clear_scan_checkpoint(db_path, paths):
     """Forget the checkpoint of `paths`: the walk reached its end."""
     def work(conn):
-        if _table_exists(conn, 'scan_state'):
-            conn.execute("DELETE FROM scan_state WHERE paths = ?",
-                         (_fs(paths),))
+        conn.execute("DELETE FROM scan_state WHERE paths = ?", (_fs(paths),))
     with_connection(db_path, work, commit=True,
                     description="clear scan checkpoint")
 
@@ -578,7 +683,7 @@ def clear_scan_checkpoint(db_path, paths):
 # One row per run of `verify-db` or `scan` (#124), so the operator can ask
 # later how much of a database was verified and when, without the log of each
 # run. A row is written when the run starts and completed when it ends, so a
-# run that died keeps a row with no end. Created by its first writer.
+# run that died keeps a row with no end.
 RUNS_SCHEMA = """
     CREATE TABLE IF NOT EXISTS runs (
         id INTEGER PRIMARY KEY,
@@ -614,7 +719,6 @@ def start_run(db_path, action, scope, budget, started_ms):
         budget (int | None): the --max-runtime in seconds.
     """
     def work(conn):
-        conn.execute(RUNS_SCHEMA)
         return conn.execute(
             "INSERT INTO runs (action, scope, budget, started) "
             "VALUES (?, ?, ?, ?)",
@@ -646,8 +750,6 @@ def finish_run(db_path, run_id, ended_ms, ended_as, counts):
 def bytes_verified_since(db_path, since_ms, prefix=None):
     """The recorded size of the rows that matched at `since_ms` or later.
     VERIFY_FAILED is below every time, so a failed row is not counted.
-
-    Called after `verify_db`, which adds the column first.
     """
     clause, params = _prefix_clause(prefix)
     (total,) = _read_all(
@@ -659,10 +761,8 @@ def bytes_verified_since(db_path, since_ms, prefix=None):
 
 
 def recent_runs(db_path, limit):
-    """The last `limit` runs, newest first, as dicts. [] with no table."""
+    """The last `limit` runs, newest first, as dicts."""
     def work(conn):
-        if not _table_exists(conn, 'runs'):
-            return []
         cursor = conn.execute(
             "SELECT * FROM runs ORDER BY started DESC, id DESC LIMIT ?",
             (limit,))
@@ -683,17 +783,13 @@ def scan_walks(db_path):
     is the `scan_state` checkpoint (#123).
     """
     def work(conn):
-        complete = {}
-        if _table_exists(conn, 'runs'):
-            complete = {_unfs(scope): ended for scope, ended in conn.execute(
-                "SELECT scope, MAX(ended) FROM runs WHERE action = 'scan' "
-                "AND ended_as = 'complete' GROUP BY scope")}
-        unfinished = {}
-        if _table_exists(conn, 'scan_state'):
-            unfinished = {_unfs(paths): (index, _unfs(last), updated) for
-                          paths, index, last, updated in conn.execute(
-                              "SELECT paths, top_index, last_path, updated "
-                              "FROM scan_state")}
+        complete = {_unfs(scope): ended for scope, ended in conn.execute(
+            "SELECT scope, MAX(ended) FROM runs WHERE action = 'scan' "
+            "AND ended_as = 'complete' GROUP BY scope")}
+        unfinished = {_unfs(paths): (index, _unfs(last), updated) for
+                      paths, index, last, updated in conn.execute(
+                          "SELECT paths, top_index, last_path, updated "
+                          "FROM scan_state")}
         return [(paths, complete.get(paths), unfinished.get(paths))
                 for paths in sorted(set(complete) | set(unfinished))]
     return with_connection(db_path, work, description="read scan walks")
@@ -701,16 +797,14 @@ def scan_walks(db_path):
 
 def verify_status_page(db_path, prefix, after, limit=VERIFY_PAGE_SIZE):
     """(path, size, last_verified) for up to `limit` rows by path, after the
-    path `after` (#124). A database without the column gives None for
-    `last_verified`."""
+    path `after` (#124)."""
     def work(conn):
         clause, params = _prefix_clause(prefix)
         if after is not None:
             clause += " AND path > ?"
             params += (after,)
-        verified = ("last_verified" if _has_last_verified(conn) else "NULL")
         return conn.execute(
-            f"SELECT path, size, {verified} FROM files"
+            "SELECT path, size, last_verified FROM files"
             " WHERE path IS NOT NULL" + clause +
             " ORDER BY path LIMIT ?", (*params, limit)).fetchall()
     return with_connection(db_path, work,

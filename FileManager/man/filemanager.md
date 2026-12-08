@@ -434,8 +434,10 @@ An invalid invocation exits non-zero, so a caller under `set -e` stops.
 
   The environment the run needs is not there: the directory that holds the database does
   not exist, is not a directory, cannot be written when the database file has to be
-  created, or cannot be checked at all (#69). **Nothing was read or recorded.** The
-  message names the directory. Not 1: the argument was well formed.
+  created, or cannot be checked at all (#69). Or the database's schema version is newer
+  than this build knows, or older and this user cannot write the database to migrate it
+  (#121). **Nothing was read or recorded.** The message names the directory, or each
+  condition that blocks the migration. Not 1: the argument was well formed.
 
 - **6**
 
@@ -645,11 +647,20 @@ CREATE TABLE IF NOT EXISTS files (
 )
 ```
 
-**verify-db** adds the column *last_verified INTEGER* and an index on it, and a trigger
-that empties the column when a row's checksum, size, time or path changes. **scan**
-records a stopped walk in the table *scan_state*, and **scan** and **verify-db** record
-each run in the table *runs*. Each is created by the first action that writes it.
-Duplicate reporting uses no index, so it is a full table scan and group-by.
+The table also has the column *last_verified INTEGER* (see **verify-db**), with an index
+on it and a trigger that empties it when a row's checksum, size, time or path changes.
+The table *scan_state* records a stopped walk, and the table *runs* records each run of
+**scan** and **verify-db**. Duplicate reporting uses no index, so it is a full table
+scan and group-by.
+
+**The schema has a version** (SQLite's user_version), and every run checks it before the
+action starts. A new database is created at the current version. A database at the
+current version is not written, so a report runs on a database that its user cannot
+write. An older database is migrated in one transaction, and the run prints a line
+before and after the migration. A failed migration changes nothing. The run exits 5 and
+names the reason when the database is newer than this build knows, or when it is older
+and this user cannot write the database or create files in its directory, or its file
+system is read-only. Run any action once as a user who can write it, for example root.
 
 **Any change to how last_modified is stored or compared invalidates every** **existing
 database** and forces a full rehash of every recorded file, because the skip check

@@ -1636,17 +1636,14 @@ and not NULL, because NULL says "not yet".
   must not record a pass for a checksum it did not read.
 - A trigger sets the column to NULL when `md5sum`, `size`, `last_modified` or
   `path` changes. It is in the schema, so every writer obeys it, including an
-  older bundle. `store_file_info` cannot clear the column itself, because the
-  column does not exist until the first verify.
+  older bundle, which knows nothing of the column.
 - The index is on `last_verified` only. The row id is the tie-break, and SQLite
   keeps the row id in every index, so the index does not store the path again.
 - The results are written in batches of 1,000, in one transaction each. One
   commit per file costs about 9 ms (#98). The results of the files that
   finished are written when the run fails.
-- `verify-db` adds the column, the trigger and the index before its first
-  write, and `initialize_db` does not. Every action runs `initialize_db`, and
-  a report on a database that its user can read but not write must still run.
-  A database without the column reads as "no row was ever verified".
+- The column, the trigger and the index are part of schema version 1, which
+  `initialize_db` migrates to before every action (see the next entry).
 
 **What was ruled out.**
 
@@ -1662,10 +1659,63 @@ and not NULL, because NULL says "not yet".
 - *A second column for the outcome.* -1 carries the failure in the same
   column. Whether it was a mismatch or an unreadable file is in the run's
   output and in `runs` (#124). The time of the failure is not kept.
-- *Clearing the column in `store_file_info`.* The column does not exist until
-  the first verify, and any other writer would have to do the same.
+- *Clearing the column in `store_file_info`.* An older bundle writes `files`
+  too, and only a trigger in the schema reaches it.
 
 **Related issues:** #121, #119, #50, #98, #127
+
+---
+
+## A schema version, checked and migrated before every action (#121)
+
+**Problem.** The schema grew in #121, #123 and #124, and each new table or
+column was created by the first action that wrote it. Every reader then had to
+check whether a table or column existed and act as if it were empty. That
+was one code path per missing object per reader, and nothing told an operator
+which schema a database had. An older bundle that met a schema it did not know
+could not tell either.
+
+**Decision.** The owner decided on 2026-12-07 that a database check and
+migration runs before anything else. `initialize_db`, which every action runs
+after the header and the directory check of #69, does it.
+
+- The version is `PRAGMA user_version`. Version 0 is every database made
+  before the version existed. Version 1 is `files` with `last_verified`, its
+  trigger and its index, `scan_state` and `runs`.
+- `MIGRATIONS[n]` takes a database from version n - 1 to n. Each step can run
+  twice without harm, because version 0 covers databases from several commits
+  of `main`: some have `scan_state` and `runs`, some have the `verify_state`
+  table of PR #127, and some have the column already. The `verify_state`
+  rows are copied into `last_verified` (a match keeps its time, a failure
+  becomes -1), and the table is dropped.
+- All the steps and the new version are one `BEGIN IMMEDIATE` transaction. A
+  failed step rolls back everything, and a second process waits for the lock
+  and finds nothing to do.
+- A database at the current version is not written, so a report on a database
+  its user cannot write still runs.
+- The owner decided two refusals, both exit 5, which already meant "the
+  database cannot be used where it is" (#69). A newer version than this build
+  knows: an older build cannot know what a newer schema requires of its
+  writers. An older version that this user cannot write: the message names
+  every condition that holds (the file is not writable, with its owner and
+  mode; the directory does not accept new files, which SQLite needs for its
+  journal; the file system is read-only). If none of them holds and SQLite
+  still refuses, its message is quoted.
+- The run prints one line before a migration and one after, on stdout, because
+  building the index of a large table takes time. Creating a new database
+  prints nothing.
+
+**What was ruled out.**
+
+- *Read-only actions on an older schema without migrating.* This was the rule
+  before. It kept a branch in every reader for each missing object.
+- *Warning and continuing on a newer schema.* Safe only while every migration
+  adds and never changes.
+- *A separate `migrate-db` action.* The check must run before every action
+  anyway, and any action run once by a user who can write migrates the
+  database.
+
+**Related issues:** #121, #69, #123, #124
 
 ---
 
@@ -1799,9 +1849,9 @@ verify state and the scan checkpoints.
   table in scope, and a wrapper needs no SQL of its own to size a run.
 - It then lists each list of scan paths with its last complete walk and the
   checkpoint of an unfinished walk, and the last `--runs` runs.
-- The report reads only the database. A database with no `last_verified`
-  column and no `runs` table reports every row as not yet verified and no
-  runs.
+- The report reads only the database. The schema check that runs before
+  every action (#121) gives it the current schema, so it needs no branch for a
+  missing table or column.
 
 **A name that is not valid UTF-8.** sqlite3 cannot bind such a name as text
 (#83). The scan checkpoint of #123 and the run record store a path as its

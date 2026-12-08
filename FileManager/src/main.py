@@ -17,7 +17,7 @@ from src.db import (
     AuditCounts, bytes_verified_since, clear_scan_checkpoint,
     count_below_min_size, finish_run, start_run,
     save_scan_checkpoint, scan_checkpoint,
-    initialize_db, audit_db, find_duplicate_groups, get_file_info,
+    SchemaProblem, initialize_db, audit_db, find_duplicate_groups, get_file_info,
     get_md5_by_path, iter_recorded_checksums, scan_and_report_unique_files,
     remove_record_by_path, remove_records_by_regex,
 )
@@ -128,8 +128,11 @@ def usage():
         5                   the environment the run needs is not there: the
                             database's directory is missing, is not a
                             directory, cannot be written to create the
-                            database, or cannot be checked. Nothing was read
-                            or recorded. The message names the directory.
+                            database, or cannot be checked; or the database's
+                            schema version is newer than this build knows, or
+                            older and cannot be migrated because this user
+                            cannot write it. Nothing was read or recorded. The
+                            message names the directory or each condition.
         6                   scan or verify-db stopped before it read its whole scope:
                             its --max-runtime ended, or SIGTERM or SIGINT
                             stopped it. What it read is recorded, and the next
@@ -327,7 +330,9 @@ EXIT_MISMATCH = 4
 # (#69). Deliberately NOT 1: 1 means the operator typed something invalid, and
 # a well-formed --db-path whose directory has not been created is not that.
 # Before #69 this case exited 1 only because 1 is Python's status for an
-# uncaught exception -- the code never chose it.
+# uncaught exception -- the code never chose it. Also a database whose schema
+# version this build cannot use: newer than it knows, or older and not
+# writable by this user, so it cannot be migrated (#121).
 EXIT_ENVIRONMENT = 5
 
 # A run that stopped before it read its whole scope, at its --max-runtime or on
@@ -776,8 +781,9 @@ def main():
             bad. A mismatch outranks an unreadable file when both happen.
 
             5 is an environment the run needs and does not have: the
-            database's directory is missing, unwritable or uncheckable (#69).
-            Nothing was read or recorded. Not 1, because the argument was well
+            database's directory is missing, unwritable or uncheckable (#69),
+            or its schema cannot be used or migrated (#121). Nothing was read
+            or recorded. Not 1, because the argument was well
             formed.
     """
     # No print may end a run (#82). A file name that is not valid UTF-8 holds
@@ -982,7 +988,16 @@ def main():
         print(f"{'# ' if script else ''}Error: {problem}")
         return EXIT_ENVIRONMENT
 
-    initialize_db(db_path)
+    # Before any action reads or writes the database (#121): bring it to the
+    # schema this build uses, or stop. Every line is a comment in a script.
+    try:
+        initialize_db(db_path, announce=lambda line: print(
+            f"{'# ' if script else ''}{line}", flush=True))
+    except SchemaProblem as exc:
+        for number, line in enumerate(str(exc).splitlines()):
+            print(f"{'# ' if script else ''}{'Error: ' if number == 0 else ''}"
+                  f"{line}")
+        return EXIT_ENVIRONMENT
 
     if args.action == 'scan':
         paths = [path.strip() for path in args.path.split(',')] if args.path else []

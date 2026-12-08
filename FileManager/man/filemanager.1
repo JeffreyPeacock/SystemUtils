@@ -727,8 +727,10 @@ A mismatch outranks an unreadable file when both occur in one run.
 The environment the run needs is not there: the directory that holds the
 database does not exist, is not a directory, cannot be written when the database
 file has to be created, or cannot be checked at all (#69).
+Or the database's schema version is newer than this build knows, or older and
+this user cannot write the database to migrate it (#121).
 .B Nothing was read or recorded.
-The message names the directory.
+The message names the directory, or each condition that blocks the migration.
 Not 1: the argument was well formed.
 .TP
 .B 6
@@ -1003,22 +1005,34 @@ CREATE TABLE IF NOT EXISTS files (
 )
 .EE
 .PP
-.B verify\-db
-adds the column
+The table also has the column
 .I last_verified INTEGER
-and an index on it, and a trigger that empties the column when a row's
-checksum, size, time or path changes.
+(see
+.BR verify\-db ),
+with an index on it and a trigger that empties it when a row's checksum, size,
+time or path changes.
+The table
+.I scan_state
+records a stopped walk, and the table
+.I runs
+records each run of
 .B scan
-records a stopped walk in the table
-.IR scan_state ,
 and
-.B scan
-and
-.B verify\-db
-record each run in the table
-.IR runs .
-Each is created by the first action that writes it.
+.BR verify\-db .
 Duplicate reporting uses no index, so it is a full table scan and group-by.
+.PP
+.B The schema has a version
+(SQLite's user_version), and every run checks it before the action starts.
+A new database is created at the current version.
+A database at the current version is not written, so a report runs on a
+database that its user cannot write.
+An older database is migrated in one transaction, and the run prints a line
+before and after the migration.
+A failed migration changes nothing.
+The run exits 5 and names the reason when the database is newer than this
+build knows, or when it is older and this user cannot write the database or
+create files in its directory, or its file system is read-only.
+Run any action once as a user who can write it, for example root.
 .PP
 .B Any change to how last_modified is stored or compared invalidates every
 .B existing database

@@ -10,7 +10,7 @@ from queue import Queue
 
 from src.db import (
     store_file_info, check_for_duplicates, get_file_info,
-    count_not_verified_since, count_paths_with_prefix, ensure_verify_state,
+    count_not_verified_since, count_paths_with_prefix,
     iter_verify_order, record_verify_results,
 )
 # The module, not the name: tests/test_removal_function_names.py requires that
@@ -622,7 +622,6 @@ def verify_db(db_path, num_threads=4, prefix=None, tally=None, control=None):
         f"recorded path(s)" + (f" under {prefix}" if prefix else "")
     )
 
-    ensure_verify_state(db_path)
     started_ms = int(time.time() * 1000)
     in_flight = {}
     pending = []
