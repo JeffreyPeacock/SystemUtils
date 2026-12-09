@@ -1876,3 +1876,90 @@ columns are not `files.path`, so #83 is not changed.
 
 **Related issues:** #124, #119, #121, #122, #123, #83
 
+
+---
+
+## scan writes its rows from one thread, in batched transactions (#98)
+
+**Problem.** `scan` opened two SQLite connections for each file. The skip check
+in `process_file` opened one to read the stored size and mtime, and
+`store_file_info` opened a second to insert the row, commit and close. A commit
+does not run in parallel with another, so this cost added to the run. Measured
+on the root NVMe on 2026-12-02, the pattern cost 9.22 ms a file, and 14.37 ms
+in WAL mode. For a tree of 16.3 million rows that is about 41 hours. The cost
+is in the commit: a rescan that hashes nothing and only reads cost 0.1 ms a
+file (table below).
+
+**Decision.** Three kinds of thread, each with one job:
+
+- The producer walks the tree. It reads the stored (size, mtime) of the files
+  of one directory in one query, `db.stored_file_info`, and puts each path on
+  the queue with its row. A directory with more than `LOOKUP_BATCH` (500)
+  files takes more than one query.
+- The workers call `examine_file`, which decides and hashes and writes
+  nothing. A worker opens no connection.
+- One writer, `src/scan_writer.py`, `RowWriter`, takes the results from a
+  bounded queue and commits a batch at 1000 rows, or 1 s after the first row
+  of the batch. Each batch is one `db.record_scan_batch` call through
+  `with_connection`, so #10 holds without a change to its test.
+
+`process_file` stays, for `audit-db` and `scan-dir-report`, which record one
+file at a time. It calls `examine_file` too, so the decision is in one place.
+
+**The rules of the ticket, and where each is kept.**
+
+1. A file counts as hashed, and a row below `--min-size` as removed, only in
+   `RowWriter._commit`, after `record_scan_batch` returns. The #57 summary
+   and exit 3 therefore count only committed rows.
+2. If a batch fails, every file in it is a failure with the error and its
+   name, and none of them is counted as hashed.
+3. The skip check reads one query for each directory.
+4. Leaving the `RowWriter` block puts the sentinel, and the writer commits the
+   last batch and ends. `scan_dir` leaves the block after the producer and
+   the workers end, also when the walk stops early (#75). A stop on
+   `--max-runtime` or a signal (#123) commits the last batch before the
+   checkpoint is saved.
+5. Only `with_connection` calls `sqlite3.connect`.
+6. If the process dies, the rows of the batch that did not commit are lost.
+   Those files keep their old rows, or have none, so the next scan hashes them
+   again. The manual says so.
+
+`tests/test_scan_writer.py` holds the tests. Each rule was removed in a copy of
+the code and the tests run: counting before the commit failed 3 tests, a
+failure without names 4, no commit at the sentinel 8, no sentinel hung and
+pytest-timeout stopped it, a lookup for each file 1, and a commit for each
+file 1.
+
+**A name that is not valid UTF-8** cannot be bound (#83). One such name in the
+`IN` list would fail the query for the whole directory, so the producer leaves
+it out, and the worker raises the encoding error at the point where the old
+code read the row. The file fails alone, with the same error as before. If the
+query itself fails, every file of that directory fails with its error.
+
+**Measured.** Same host and disk, 8 threads, `--min-size 1`. Two trees: 20,000
+files in 200 directories, and 5,000 directories of one file each.
+
+| tree | pass | before (main) | after |
+|---|---|---|---|
+| 200 dirs x 100 files | first scan | 189.9 s | 1.87 s |
+| 200 dirs x 100 files | rescan | 2.08 s | 0.65 s |
+| 5,000 dirs x 1 file | first scan | 45.9 s | 0.92 s |
+| 5,000 dirs x 1 file | rescan | 0.60 s | 0.67 s |
+
+The last row is the cost of the choice in rule 3: one query for each directory
+is one connection for each file when each directory holds one file. That rescan
+is 0.07 s slower over 5,000 files, 14 us a file.
+
+**What was ruled out.**
+
+- *A read connection for each worker, or the skip check on the writer's
+  connection.* Either holds a connection open for the whole scan, outside
+  `with_connection`, and changes the #10 rule. A read is 0.1 ms. The commit
+  was the cost.
+- *Load the stored rows of a whole subtree.* A query by path prefix at the top
+  of the tree returns every row under it, which is the whole database.
+- *A long-lived write connection.* One open for each batch of 1000 rows costs
+  about 0.01 ms a row (the ticket measured 0.012 ms), and keeps the retry of a locked database that
+  `with_connection` gives.
+
+**Related issues:** #98, #97, #57, #75, #10, #83, #123

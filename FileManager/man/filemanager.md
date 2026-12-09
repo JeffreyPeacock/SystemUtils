@@ -118,6 +118,14 @@ require *path*. The six actions that compare checksums, which are **scan**,
   full pass, and the summary says so. A scan that stops early deletes no row of a file
   it did not reach.
 
+  One thread writes the rows of a scan, and commits them in batches of 1000 rows, or 1
+  second after the first row of a batch, whichever comes first (#98). A file counts as
+  hashed only after its batch commits. If a batch fails, every file in it counts as
+  failed, by name, and the scan exits 3. A scan that stops on **--max-runtime** or a
+  signal commits the last batch before it exits. If the process is killed, or the
+  machine stops, the rows of the batch that did not commit are lost. Those files keep
+  the rows they had before, or have no row, and the next scan hashes them again.
+
 - **check-file** *path*
 
   Hash one file and print any recorded paths holding the same checksum. Does not record
@@ -769,9 +777,10 @@ row it will check before it starts, on the order of 1.3 GiB for 5.6 million rows
 ### Database placement
 
 Keep the database off the trees being scanned, and on an SSD if there is one. A scan
-opens a connection per file and commits one transaction per recorded file, so the
-database is the write-heavy part of the run; putting it inside a scanned tree
-additionally makes it an input to the next walk.
+reads the stored rows of each directory in one query, and commits its rows in batches of
+1000 (#98). Before #98 it opened two connections for each file and committed each row
+alone, about 9 ms a file on an NVMe disk. A database inside a scanned tree is also an
+input to the next walk.
 
 ## BUGS
 

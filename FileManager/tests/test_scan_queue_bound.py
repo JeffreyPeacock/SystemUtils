@@ -27,6 +27,7 @@ import threading
 import pytest
 
 from src import file_ops, reporting
+from src.md5sum import hash_file
 
 BOUND = 4
 FILES = 40
@@ -95,6 +96,18 @@ def _gated_process_file(gate, seen):
     return process_file
 
 
+def _gated_examine_file(gate, seen):
+    """The same gate for `scan_dir`, whose workers call `examine_file`
+    and leave the write to the writer thread (#98)."""
+    gated = _gated_process_file(gate, seen)
+
+    def examine_file(path, *_):
+        gated(path, None)
+        return "hashed", hash_file(path)
+
+    return examine_file
+
+
 def test_the_bound_is_an_8_mib_budget():
     """The production value: 8 MiB of queued paths at the measured cost of one
     path, so its memory does not depend on the tree. Both scans share it."""
@@ -108,7 +121,7 @@ def test_the_bound_is_an_8_mib_budget():
 def test_scan_dir_producer_blocks_at_the_bound(db_path, tree, recording_queue,
                                                gate, monkeypatch):
     seen: list[str] = []
-    monkeypatch.setattr(file_ops, "process_file", _gated_process_file(gate, seen))
+    monkeypatch.setattr(file_ops, "examine_file", _gated_examine_file(gate, seen))
 
     tally = file_ops.scan_dir(str(tree), db_path, 1)
 

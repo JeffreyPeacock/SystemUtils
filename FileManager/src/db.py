@@ -330,6 +330,41 @@ def get_file_info(db_path, file_path):
     )
     return rows[0] if rows else None
 
+# The most paths in one `stored_file_info` query. SQLite before 3.32 allows at
+# most 999 parameters in one statement.
+STORED_INFO_CHUNK = 500
+
+
+def stored_file_info(db_path, paths):
+    """The stored (size, last_modified) of each recorded path in `paths` (#98).
+
+    One connection for all of them, where `get_file_info` opens one for each
+    path. The scan reads the paths of one directory at a time with this, for
+    its skip check.
+
+    Every path must be valid UTF-8: sqlite3 cannot bind any other, and one
+    such path would fail the query for all of them (#83).
+
+    Returns:
+        dict: path to (size, last_modified). A path with no row is not a key.
+    """
+    paths = list(paths)
+
+    def work(conn):
+        found = {}
+        for start in range(0, len(paths), STORED_INFO_CHUNK):
+            chunk = paths[start:start + STORED_INFO_CHUNK]
+            marks = ','.join('?' * len(chunk))
+            for path, size, last_modified in conn.execute(
+                    f"SELECT path, size, last_modified FROM files "
+                    f"WHERE path IN ({marks})", chunk):
+                found[path] = (size, last_modified)
+        return found
+    return with_connection(db_path, work,
+                           description=f"read file info for {len(paths)} "
+                                       f"path(s)")
+
+
 def get_all_files_info(db_path):
     """
     Retrieve all file information from the database.
@@ -859,6 +894,34 @@ def store_file_info(db_path, path, hashed):
 
     with_connection(db_path, work, commit=True,
                     description=f"store file info for {path}")
+
+
+def record_scan_batch(db_path, stores, removals):
+    """Write one batch of a scan's rows in one transaction (#98).
+
+    Args:
+        db_path (str): The path to the database file.
+        stores: (path, FileHash) pairs, written as `store_file_info` writes
+            one.
+        removals: paths whose rows are deleted, files below `--min-size`.
+
+    Either every row of the batch is written or none is: the statements run
+    in one transaction, and `with_connection` commits only after all of them.
+    """
+    rows = [(path, hashed.md5, hashed.size, hashed.mtime_ms)
+            for path, hashed in stores]
+    gone = [(path,) for path in removals]
+
+    def work(conn):
+        conn.executemany('''
+            INSERT INTO files (path, md5sum, size, last_modified) VALUES (?, ?, ?, ?)
+            ON CONFLICT(path) DO UPDATE SET md5sum=excluded.md5sum, size=excluded.size, last_modified=excluded.last_modified
+        ''', rows)
+        conn.executemany("DELETE FROM files WHERE path = ?", gone)
+
+    with_connection(db_path, work, commit=True,
+                    description=f"record a batch of {len(rows) + len(gone)} "
+                                f"row(s)")
 
 def remove_record_by_path(db_path, file_path):
     """
