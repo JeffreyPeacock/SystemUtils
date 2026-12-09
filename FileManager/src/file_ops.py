@@ -9,7 +9,7 @@ from concurrent.futures import (
 from queue import Queue
 
 from src.db import (
-    store_file_info, check_for_duplicates, get_file_info,
+    store_file_info, check_for_duplicates, get_file_info, stored_file_info,
     count_not_verified_since, count_paths_with_prefix, latest_match,
     iter_verify_order, record_verify_results,
 )
@@ -17,6 +17,7 @@ from src.db import (
 # no removal function is reachable as an attribute of this module (#7).
 from src import db as _db
 from src.md5sum import compute_md5, hash_file
+from src.scan_writer import RowWriter
 from src.utils import display_path, is_valid_utf8, name_to_rename, shell_quoted
 from src.regular_files import (
     NotARegularFile, SkippedEntries, file_kind, require_regular_file,
@@ -50,6 +51,11 @@ MAX_FAILURES_LISTED = 20
 SCAN_QUEUE_MEMORY_BYTES = 8 * 1024 * 1024
 BYTES_PER_QUEUED_PATH = 122
 SCAN_QUEUE_MAXSIZE = SCAN_QUEUE_MEMORY_BYTES // BYTES_PER_QUEUED_PATH  # 68,759
+
+# The most paths whose stored (size, mtime) the scan's producer reads in one
+# query (#98). It reads the files of one directory at a time, and a directory
+# with more files than this takes more than one query.
+LOOKUP_BATCH = 500
 
 # The most files verify-db has submitted to its pool and not yet collected, per
 # worker (#68). Before #68 it submitted one future per recorded row before
@@ -137,6 +143,9 @@ class ScanTally:
 
     def record_not_regular(self, path, kind):
         self.not_regular.record(path, kind)
+
+    def record_removed_below_min_size(self):
+        self.record_outcome(REMOVED_BELOW_MIN_SIZE)
 
     def record_outcome(self, outcome):
         if outcome == 'skipped':
@@ -258,44 +267,112 @@ def scan(path, db_path, num_threads, tally=None, control=None,
     return tally
 
 
-def _scan_one(file_path, db_path, tally):
-    """Scan one path into `tally`: hashed, skipped, not regular, or failed."""
+class _Unrecorded:
+    """The stored info of a path the scan could not look up (#98).
+
+    The worker raises the error when it would have read the row, so the file
+    fails at the same point, and with the same error, as it did when each
+    worker read its own row.
+    """
+
+    def __init__(self, error):
+        self.error = error
+
+
+def _stored_lookup(stored):
+    """A `lookup` for `examine_file`, from what the producer read."""
+    def lookup():
+        if isinstance(stored, _Unrecorded):
+            raise stored.error
+        return stored
+    return lookup
+
+
+def _look_up(db_path, paths):
+    """(path, stored info) for each of `paths`, in the order given (#98).
+
+    One query for every path that sqlite3 can bind. A name that is not valid
+    UTF-8 cannot be bound (#83), and one such name in the query would fail it
+    for every path, so that path gets the encoding error alone. If the query
+    fails, every path gets that error, and each file fails with it.
+    """
+    bindable = []
+    unbindable = {}
+    for path in paths:
+        try:
+            path.encode('utf-8')
+        except UnicodeEncodeError as e:
+            unbindable[path] = _Unrecorded(e)
+        else:
+            bindable.append(path)
     try:
-        outcome = process_file(file_path, db_path, tally.min_size)
-        tally.record_outcome(outcome)
-        if outcome == 'hashed':
-            # The size stored with the checksum, from the descriptor that
-            # was hashed (#97), for the run record (#124).
-            info = get_file_info(db_path, file_path)
-            if info:
-                tally.record_bytes(info[0] or 0)
+        found = stored_file_info(db_path, bindable) if bindable else {}
+    except Exception as e:
+        logging.error(f"Could not read the stored info of {len(bindable)} "
+                      f"path(s): {e}")
+        failed = _Unrecorded(e)
+        return [(path, failed) for path in paths]
+    return [(path, unbindable.get(path) or found.get(path))
+            for path in paths]
+
+
+def _scan_one(file_path, stored, tally, writer):
+    """Scan one path into `tally`: hashed, skipped, not regular, or failed.
+
+    A file to record, and a row to remove, go to `writer`, which counts them
+    when their batch commits (#98). Everything else is counted here.
+    """
+    try:
+        outcome, hashed = examine_file(file_path, _stored_lookup(stored),
+                                       tally.min_size)
     except NotARegularFile as e:
         tally.record_not_regular(e.path, e.kind)
+        return
     except Exception as e:
         logging.error(f"Error processing file {file_path}: {e}")
         tally.record_failure(file_path, e)
+        return
+    if outcome == 'hashed':
+        writer.store(file_path, hashed)
+    elif outcome == REMOVED_BELOW_MIN_SIZE:
+        writer.remove(file_path)
+    else:
+        tally.record_outcome(outcome)
 
 
 def scan_file(path, db_path, tally=None):
     tally = tally if tally is not None else ScanTally()
-    _scan_one(path, db_path, tally)
+    [(path, stored)] = _look_up(db_path, [path])
+    with RowWriter(db_path, tally) as writer:
+        _scan_one(path, stored, tally, writer)
     return tally
 
 def scan_dir(path, db_path, num_threads, tally=None, control=None,
              resume_after=None):
-    """Scan the tree under `path`, with one producer walking it and
-    `num_threads` workers reading the files.
+    """Scan the tree under `path`, with one producer walking it,
+    `num_threads` workers reading the files, and one writer recording them.
+
+    The producer reads the stored (size, mtime) of the files of one directory
+    in one query, and puts each path on the queue with its row (#98). The
+    workers hash, and hand each result to the writer, which commits in
+    batches. No worker opens a connection.
 
     With `control` (#123), the scan stops when it says so: the producer puts
     no more paths, and a worker that takes a path after the stop leaves it
     unread. A worker takes a path and decides whether to read it under one
     lock, so the files read are always a run from the start of the walk
     order with no gap, and `tally.last_taken` is the last of them. The next
-    scan resumes after that path.
+    scan resumes after that path. The writer commits the last batch before
+    this function returns, so every file read is recorded or counted as
+    failed.
     """
     tally = tally if tally is not None else ScanTally()
     file_queue = Queue(maxsize=SCAN_QUEUE_MAXSIZE)
     take_lock = threading.Lock()
+
+    def put_batch(batch):
+        for item in _look_up(db_path, batch):
+            file_queue.put(item)
 
     def producer():
         # Only regular files reach the queue; every other entry is counted
@@ -307,14 +384,34 @@ def scan_dir(path, db_path, num_threads, tally=None, control=None,
         # the scan would return normally after walking part of the tree and
         # report it as complete -- so the stopped walk is also recorded as a
         # failure, which makes `scan` exit 3 (#57).
+        #
+        # Paths wait in `batch` until the walk leaves their directory or
+        # LOOKUP_BATCH of them are waiting (#98). A stop drops the batch:
+        # its paths come after every path on the queue, so the files read
+        # are still a run from the start with no gap. A walk that fails
+        # puts the batch, because those paths were walked before the
+        # failure, as each was put at once before #98.
+        batch: list[str] = []
+        directory = None
         try:
-            for file_path in walk_regular_files(path, tally.not_regular,
-                                                resume_after):
-                if control is not None and control.reason:
-                    tally.note_stop(control)
-                    break
-                file_queue.put(file_path)
-                logging.debug(f"Found file: {file_path}")
+            try:
+                for file_path in walk_regular_files(path, tally.not_regular,
+                                                    resume_after):
+                    if control is not None and control.reason:
+                        tally.note_stop(control)
+                        batch = []
+                        break
+                    parent = os.path.dirname(file_path)
+                    if batch and (parent != directory
+                                  or len(batch) >= LOOKUP_BATCH):
+                        put_batch(batch)
+                        batch = []
+                    directory = parent
+                    batch.append(file_path)
+                    logging.debug(f"Found file: {file_path}")
+            finally:
+                if batch:
+                    put_batch(batch)
         except Exception as e:
             logging.exception(f"Walk of {path} stopped early: {e}")
             tally.record_failure(path, f"walk stopped early: {e}")
@@ -322,15 +419,15 @@ def scan_dir(path, db_path, num_threads, tally=None, control=None,
             for _ in range(num_threads):
                 file_queue.put("")  # Signal the consumers to stop
 
-    def consumer():
+    def consumer(writer):
         while True:
             with take_lock:
-                file_path = file_queue.get()
-                take = file_path != "" and (control is None
-                                            or not control.reason)
+                item = file_queue.get()
+                take = item != "" and (control is None
+                                       or not control.reason)
                 if take:
-                    tally.last_taken = file_path
-            if file_path == "":
+                    tally.last_taken = item[0]
+            if item == "":
                 logging.debug(f"Consumer {threading.current_thread().name} exiting")
                 file_queue.task_done()  # Mark the stop signal as done
                 # DO NOT DO THIS:  file_queue.put("")  # Signal the next consumer to stop
@@ -341,26 +438,35 @@ def scan_dir(path, db_path, num_threads, tally=None, control=None,
                 file_queue.task_done()
                 continue
             try:
-                _scan_one(file_path, db_path, tally)
+                _scan_one(item[0], item[1], tally, writer)
             finally:
                 file_queue.task_done()
 
-    producer_thread = threading.Thread(target=producer)
-    producer_thread.start()
+    # The writer is left after the workers and the producer have finished,
+    # also when one of them raised: leaving it commits the last batch and
+    # ends its thread (#98, #75).
+    with RowWriter(db_path, tally) as writer:
+        producer_thread = threading.Thread(target=producer)
+        producer_thread.start()
 
-    with ThreadPoolExecutor(max_workers=num_threads) as executor:
-        for _ in range(num_threads):
-            executor.submit(consumer)
+        with ThreadPoolExecutor(max_workers=num_threads) as executor:
+            for _ in range(num_threads):
+                executor.submit(consumer, writer)
 
-    producer_thread.join()
-    logging.debug(f"Items remaining in queue: {file_queue.qsize()}")
-    file_queue.join()
+        producer_thread.join()
+        logging.debug(f"Items remaining in queue: {file_queue.qsize()}")
+        file_queue.join()
     logging.debug("All tasks completed.")
     return tally
 
 
-def process_file(file_path, db_path, min_size=0):
-    """Record one regular file, hashing it only if (size, mtime) changed.
+def examine_file(file_path, lookup, min_size=0):
+    """Decide what to record for one regular file, hashing it only if
+    (size, mtime) changed. Writes nothing (#98).
+
+    `lookup()` returns the stored (size, last_modified) of the path, or None
+    if it has no row. It is called after the regular-file check and the size
+    test, as `get_file_info` was before #98, so it can raise for the path.
 
     Raises `NotARegularFile` for anything else (#74). The check comes first,
     before the skip check: a symlink recorded by an older version would
@@ -368,8 +474,8 @@ def process_file(file_path, db_path, min_size=0):
     as 'skipped' rather than refused.
 
     A file smaller than `min_size` bytes is not read and not recorded (#105).
-    If it already has a row, the row is deleted: the file was recorded by a
-    scan without the floor, or it shrank, and a row left behind keeps a
+    If it already has a row, the row must be deleted: the file was recorded by
+    a scan without the floor, or it shrank, and a row left behind keeps a
     checksum the file no longer has, which `audit-db` keeps (the file exists)
     and `report-duplicates` reports. The size test comes before any read. A
     file that grows past the floor after the test is recorded by the next
@@ -377,19 +483,19 @@ def process_file(file_path, db_path, min_size=0):
     check in `hash_file` (#97).
 
     Returns:
-        str: 'skipped', 'hashed', BELOW_MIN_SIZE or REMOVED_BELOW_MIN_SIZE.
+        (str, FileHash or None): 'hashed' with the FileHash to store,
+            REMOVED_BELOW_MIN_SIZE for a row to delete, or 'skipped' or
+            BELOW_MIN_SIZE with None.
     """
     require_regular_file(file_path)
     size = os.path.getsize(file_path)
     if size < min_size:
-        if get_file_info(db_path, file_path):
-            _db.remove_record_by_path(db_path, file_path)
-            logging.info(f"REMOVED, below min size: {file_path}")
-            return REMOVED_BELOW_MIN_SIZE
+        if lookup():
+            return REMOVED_BELOW_MIN_SIZE, None
         logging.debug(f"BELOW MIN SIZE: {file_path}")
-        return BELOW_MIN_SIZE
+        return BELOW_MIN_SIZE, None
     last_modified = int(os.path.getmtime(file_path) * 1000)  # Multiply by 1000 and convert to integer
-    file_info = get_file_info(db_path, file_path)
+    file_info = lookup()
 
     if file_info:
         db_size, db_last_modified = file_info
@@ -397,16 +503,31 @@ def process_file(file_path, db_path, min_size=0):
         if db_size == size and db_last_modified == last_modified:
             logging.debug(f"SKIPPED: {file_path} ")
             print(".", end="", flush=True)
-            return 'skipped'
+            return 'skipped', None
 
-    start_time = time.time()
-    hashed = hash_file(file_path)
-    end_time = time.time()
-    duration_ms = int((end_time - start_time) * 1000)
+    return 'hashed', hash_file(file_path)
 
-    store_file_info(db_path, file_path, hashed)
-    logging.info(f"PROCESSED: {file_path}")
-    return 'hashed'
+
+def process_file(file_path, db_path, min_size=0):
+    """Record one regular file now, in its own transaction.
+
+    For `audit-db` and `scan-dir-report`, which handle one file at a time.
+    `scan` does not call it: its workers call `examine_file`, and its writer
+    records the results in batches (#98). The decision is the same, because
+    both call `examine_file`.
+
+    Returns:
+        str: 'skipped', 'hashed', BELOW_MIN_SIZE or REMOVED_BELOW_MIN_SIZE.
+    """
+    outcome, hashed = examine_file(
+        file_path, lambda: get_file_info(db_path, file_path), min_size)
+    if outcome == REMOVED_BELOW_MIN_SIZE:
+        _db.remove_record_by_path(db_path, file_path)
+        logging.info(f"REMOVED, below min size: {file_path}")
+    elif outcome == 'hashed':
+        store_file_info(db_path, file_path, hashed)
+        logging.info(f"PROCESSED: {file_path}")
+    return outcome
 
 
 def process_files_concurrently(file_paths, db_path, num_threads, tally=None):

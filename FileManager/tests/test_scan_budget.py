@@ -75,17 +75,17 @@ class StopAfter(RunControl):
 
 @pytest.fixture
 def stop_after(monkeypatch):
-    """A StopAfter control fed by every process_file call."""
+    """A StopAfter control fed by every examine_file call."""
     controls: list[StopAfter] = []
-    real = file_ops.process_file
+    real = file_ops.examine_file
 
-    def counting(path, db, min_size=0):
-        result = real(path, db, min_size)
+    def counting(path, lookup, min_size=0):
+        result = real(path, lookup, min_size)
         for control in controls:
             control.done += 1
         return result
 
-    monkeypatch.setattr(file_ops, "process_file", counting)
+    monkeypatch.setattr(file_ops, "examine_file", counting)
 
     def make(files: int) -> StopAfter:
         control = StopAfter(files)
@@ -290,17 +290,17 @@ def test_a_failure_outranks_a_stop(run_cli, tree, db_path, tmp_path):
 def test_sigterm_stops_the_scan_with_no_gap(run_cli, tree, db_path,
                                             monkeypatch):
     before = signal.getsignal(signal.SIGTERM)
-    real = file_ops.process_file
+    real = file_ops.examine_file
     calls = []
 
-    def then_terminate(path, db, min_size=0):
-        result = real(path, db, min_size)
+    def then_terminate(path, lookup, min_size=0):
+        result = real(path, lookup, min_size)
         calls.append(path)
         if len(calls) == 2:
             os.kill(os.getpid(), signal.SIGTERM)
         return result
 
-    monkeypatch.setattr(file_ops, "process_file", then_terminate)
+    monkeypatch.setattr(file_ops, "examine_file", then_terminate)
     result = _scan(run_cli, db_path, tree)
 
     assert result.exit_code == EXIT_PARTIAL
@@ -390,14 +390,14 @@ def test_take_and_check_are_one_step(tmp_path, monkeypatch):
 
     monkeypatch.setattr(file_ops, "Queue", LoggedQueue)
     control = SlowCheck(20)
-    real = file_ops.process_file
+    real = file_ops.examine_file
 
-    def counting(path, db, min_size=0):
-        result = real(path, db, min_size)
+    def counting(path, lookup, min_size=0):
+        result = real(path, lookup, min_size)
         control.done += 1
         return result
 
-    monkeypatch.setattr(file_ops, "process_file", counting)
+    monkeypatch.setattr(file_ops, "examine_file", counting)
     main_module._scan_with_checkpoint([str(root)], db_path, 4, ScanTally(0),
                                       control)
     began, ended, name = control.window

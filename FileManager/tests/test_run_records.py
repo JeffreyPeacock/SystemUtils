@@ -149,7 +149,7 @@ def test_a_scan_records_its_runs_and_walks(run_cli, db_path, tree,
 
 def test_a_stopped_scan_records_where_it_resumes(run_cli, db_path, tree,
                                                  monkeypatch):
-    real = file_ops.process_file
+    real = file_ops.examine_file
     from src.run_control import STOP_BUDGET, RunControl
 
     class AfterOne(RunControl):
@@ -159,12 +159,12 @@ def test_a_stopped_scan_records_where_it_resumes(run_cli, db_path, tree,
         def reason(self):
             return STOP_BUDGET if AfterOne.done >= 1 else None
 
-    def counting(path, db, min_size=0):
-        result = real(path, db, min_size)
+    def counting(path, lookup, min_size=0):
+        result = real(path, lookup, min_size)
         AfterOne.done += 1
         return result
 
-    monkeypatch.setattr(file_ops, "process_file", counting)
+    monkeypatch.setattr(file_ops, "examine_file", counting)
     monkeypatch.setattr(main_module, "RunControl", AfterOne)
     _scan(run_cli, db_path, tree, "--max-runtime", "1h")
     run = recent_runs(db_path, 1)[0]
@@ -315,8 +315,8 @@ def test_a_checkpoint_and_a_run_keep_a_name_that_is_not_utf8(tmp_path,
 
     real = file_ops._scan_one
 
-    def taking(path, db, tally):
-        real(path, db, tally)
+    def taking(path, stored, tally, writer):
+        real(path, stored, tally, writer)
         control.taken = True
 
     monkeypatch.setattr(file_ops, "_scan_one", taking)

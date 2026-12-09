@@ -98,14 +98,14 @@ def test_scan_dir_survives_a_file_that_cannot_be_processed(db_path, dup_tree,
     does not abandon the rest of the tree.
     """
     doomed = str(dup_tree.left / "shared-one.txt")
-    real = file_ops.process_file
+    real = file_ops.examine_file
 
-    def explode_on_one(file_path, db, *_):
+    def explode_on_one(file_path, lookup, *rest):
         if file_path == doomed:
             raise OSError("permission denied")
-        return real(file_path, db)
+        return real(file_path, lookup, *rest)
 
-    monkeypatch.setattr(file_ops, "process_file", explode_on_one)
+    monkeypatch.setattr(file_ops, "examine_file", explode_on_one)
 
     with caplog.at_level("ERROR"):
         file_ops.scan_dir(str(dup_tree.root), db_path, 4)

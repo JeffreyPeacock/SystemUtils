@@ -195,17 +195,17 @@ def test_scan_records_only_the_regular_files(db_path, mixed_tree):
     assert (tally.hashed, tally.failed) == (2, 0), "a skip is not a failure"
 
 
-def test_no_other_entry_reaches_process_file(db_path, mixed_tree, monkeypatch):
-    """The walk filters before the queue. process_file refuses too, so without
+def test_no_other_entry_reaches_examine_file(db_path, mixed_tree, monkeypatch):
+    """The walk filters before the queue. examine_file refuses too, so without
     this spy a missing walk check would still pass every other test."""
     seen: list[str] = []
-    real = file_ops.process_file
+    real = file_ops.examine_file
 
-    def spy(path, db, *_):
+    def spy(path, lookup, *rest):
         seen.append(path)
-        return real(path, db)
+        return real(path, lookup, *rest)
 
-    monkeypatch.setattr(file_ops, "process_file", spy)
+    monkeypatch.setattr(file_ops, "examine_file", spy)
 
     file_ops.scan(str(mixed_tree), db_path, 2)
 

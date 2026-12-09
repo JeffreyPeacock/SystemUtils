@@ -99,10 +99,10 @@ any file under `dist/` changed.
 
 ## Testing
 
-**849 tests across 47 modules, all passing, no xfails** (in a fresh clone and in CI; `tests/test_script_conventions.py` collects 2 more for the gitignored `cmpdirs.sh` and 3 for `fm-local.sh`). Coverage is on by default
+**865 tests across 48 modules, all passing, no xfails** (in a fresh clone and in CI; `tests/test_script_conventions.py` collects 2 more for the gitignored `cmpdirs.sh` and 3 for `fm-local.sh`). Coverage is on by default
 via `pytest.ini` (`--cov=src --cov-branch`), writes `coverage.xml` and
 `test-results.xml`, and enforces `--cov-fail-under=99` against a measured
-**99.89%** combined line+branch coverage.
+**99.90%** combined line+branch coverage.
 
 Per-module figures live in `.coverage-summary.md`, regenerated every run and
 committed — read that rather than duplicating a table here. The statements
@@ -140,7 +140,7 @@ Fixtures: `test_data/data/` and `duplicate_data/` are a **byte-identical pair, f
 beyond argument validation. Below it is a flat module layer, no classes:
 
 - `src/db.py` — the only module that calls `sqlite3.connect`. Owns the schema, every query, and the lock-retry behaviour, all through one gateway: `with_connection(db_path, work, commit=...)`. Also owns `UniquenessUnknown`, raised when a file's uniqueness cannot be determined — never answered as `False`, which is a verdict (#41).
-- `src/file_ops.py` — directory walking and the decision of whether a file needs hashing. `process_file` is the core routine. Also `verify_db` and `VerifyTally` (#50): the orchestration lives here because it is a decision about hashing, while its bulk read, `db.iter_recorded_checksums`, lives in `db.py` with every other statement.
+- `src/file_ops.py` — directory walking and the decision of whether a file needs hashing. `examine_file` is the core routine: the regular-file check, the skip check and the hash, writing nothing (#98). Also `verify_db` and `VerifyTally` (#50): the orchestration lives here because it is a decision about hashing, while its bulk read, `db.iter_recorded_checksums`, lives in `db.py` with every other statement.
 - `src/reporting.py` — formats and prints; every query it runs is a `db.py` function (#10). It must not import `sqlite3`, and `tests/test_db_owns_the_connection.py` fails if it does.
 - `src/version.py`, `src/build_info.py` — what `--version` prints. `build_info.py` is **data only**, because the build overwrites it; every line of logic and the live-git fallback are in `version.py` (#62).
 - `src/regular_files.py` — **the one definition of which files are read** (#74): `walk_regular_files`, `require_regular_file`, `NotARegularFile`, and `SkippedEntries`, the per-kind count. Every walk and every hash goes through it.
@@ -173,14 +173,14 @@ directory.
 
 ### The skip check
 
-`process_file` (`src/file_ops.py:63`) is what makes rescanning a large tree
+`examine_file` (`src/file_ops.py:463`) is what makes rescanning a large tree
 cheap: it reads the stored `size` and `last_modified` for the path and returns
 without hashing when both match. `last_modified` is
 `int(os.path.getmtime(path) * 1000)` — milliseconds as an integer.
 
 **Any change to how mtime is stored or compared invalidates every existing
 database and forces a full rehash of every recorded file.** Keep
-`get_file_mtime_in_ms`, the inline computation in `process_file` and `hash_file` (`src/md5sum.py`, from the descriptor) in agreement.
+`get_file_mtime_in_ms`, the inline computation in `examine_file` and `hash_file` (`src/md5sum.py`, from the descriptor) in agreement.
 
 ### Concurrency and SQLite
 
@@ -189,6 +189,8 @@ a `Queue` consumed by `--threads` workers, terminated by one empty-string
 sentinel per worker. That queue, and the one in `scan_dir_report`, is **bounded**
 at `SCAN_QUEUE_MAXSIZE` (#67, an 8 MiB budget; measurements in the design record). The sentinel puts can block too, and still complete, because
 the workers keep draining until each has its sentinel (`tests/test_scan_queue_bound.py`).
+
+**`scan` workers open no connection** (#98). The producer reads the stored (size, mtime) of a directory in one query (`db.stored_file_info`) and queues `(path, row)`; workers call `examine_file`, which writes nothing; one `RowWriter` thread (`src/scan_writer.py`) commits 1000 rows or each 1 s through `db.record_scan_batch`. A file counts as hashed only after its batch commits, and a failed batch fails every file in it by name. `process_file` remains for `audit-db` and `scan-dir-report`. **A test that wraps the scan path wraps `file_ops.examine_file`**, not `process_file`, which `scan` no longer calls. `tests/test_scan_writer.py`.
 
 **`verify_db` reads a page at a time and bounds its pool** (#68): `VERIFY_PAGE_SIZE` (10,000) rows per keyset query (`db.iter_verify_order`, #122), each page one `with_connection` call, and at most `VERIFY_IN_FLIGHT_PER_WORKER` (4) files per worker. NULL-path rows are read first in a query of their own, because keyset paging cannot reach them. Peak about 4 MiB at any size (design record; `tests/test_verify_db_memory.py`).
 
@@ -209,7 +211,7 @@ Entries change only when the behaviour does — four went on 2026-09-04 with
 #1, #2, #4 and #5, and the `--min-duplicates` and `remove_record` entries were
 rewritten the same day when #6 and #7 landed.
 
-- **Only regular files are read or recorded, and a symlink is never followed** (#74). Every walk goes through `walk_regular_files`, which uses `lstat` and counts everything else by kind, including a symlink to a directory that `os.walk` would otherwise drop without a word. `scan` prints `skipped N not regular file(s), not read: ...` as a second summary line; a skip **does not** change the exit status, but a non-regular path named on the command line is a failure (exit 3). Three layers, each with a test that fails without it: the walk, a check at the top of `process_file` (before the skip check, or an old symlink row matching its stored (size, mtime) would report `skipped`), and `compute_md5`, which checks up front, opens with `O_NOFOLLOW | O_NONBLOCK`, and re-checks the descriptor with `fstat` — so a path replaced by a FIFO after the check cannot block the `open()`. Before this, a copied `/dev/random` in a backed-up postfix chroot kept a worker reading for 36 hours.
+- **Only regular files are read or recorded, and a symlink is never followed** (#74). Every walk goes through `walk_regular_files`, which uses `lstat` and counts everything else by kind, including a symlink to a directory that `os.walk` would otherwise drop without a word. `scan` prints `skipped N not regular file(s), not read: ...` as a second summary line; a skip **does not** change the exit status, but a non-regular path named on the command line is a failure (exit 3). Three layers, each with a test that fails without it: the walk, a check at the top of `examine_file` (before the skip check, or an old symlink row matching its stored (size, mtime) would report `skipped`), and `compute_md5`, which checks up front, opens with `O_NOFOLLOW | O_NONBLOCK`, and re-checks the descriptor with `fstat` — so a path replaced by a FIFO after the check cannot block the `open()`. Before this, a copied `/dev/random` in a backed-up postfix chroot kept a worker reading for 36 hours.
 - **`audit-db` removes rows that are not regular files, and an `lstat` error is a failure, not a deletion** (#74). Such rows (`not regular` in the summary) were left by versions that followed symlinks. The audit used `os.path.exists`, which returns False for *any* error — so a row under a directory the auditor could not search was removed as deleted. Now only `FileNotFoundError`/`NotADirectoryError` count as missing; anything else is counted as failed, the row is kept, and the audit exits 3. `verify-db` never writes, so it reports such a row as unreadable and names `audit-db`.
 - **`--use-gui` no longer exists, and passing it is a hard failure.** The GUI left this project in #51, so `report-duplicates --use-gui` is an argparse rejection — exit code 2, no report produced. Any wrapper, cron entry or shell history carrying the flag stops working rather than quietly ignoring it, which is the intended direction: a scan that silently dropped the flag would look like it had run normally. The replacement is a separate application (#53).
 - **`--min-duplicates` counts copies, and its default is 2.** `find_duplicates_with_min_count` compares with `>=`, so 2 means "a file and at least one other like it". Until #6 the comparison was `>` with a default of 1: the same output, reached by an argument that meant one less than it said, so `--min-duplicates 3` returned groups of four.
