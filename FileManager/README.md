@@ -90,6 +90,7 @@ python src/main.py help    # every action and option
 | `scan-dir-report` | Scan a directory and report duplicates as it goes |
 | `report-duplicates` | Print a bash script that keeps one file of each duplicate group and removes the others with `/usr/bin/rm -fv`; `--keep-path-prefix` chooses the copy to keep, from a comma-separated list of directories in priority order. Filter rules in rsync syntax (`--filter`, `--exclude`, `--include`, `--filter-from`) leave files out of every group (`-`) or protect them (`P`); with a `P` rule, a group keeps every protected file and removes nothing if it has none (#108) |
 | `report-duplicate-sizes` | Count the duplicate copies (every file of a group but one) and the exact bytes that removing them reclaims; empty copies on their own line |
+| `move-tree` | Rewrite the recorded paths of a tree that moved (`--from` old, `--to` new) without rehashing; only reports unless `--apply` is given |
 | `report-prefix-count` | Count recorded files under a path prefix |
 | `report-files-for-prefix` | List recorded files under a path prefix |
 | `audit-db` | Re-check every recorded path; drop rows for files that are gone, rehash those that changed |

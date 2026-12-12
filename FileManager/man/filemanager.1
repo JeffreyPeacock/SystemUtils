@@ -44,6 +44,9 @@ filemanager \- index files by MD5 checksum and report duplicates across filesyst
 .OP \-\-regex
 .OP \-\-dry\-run
 .OP \-\-prune\-missing\-dirs
+.OP \-\-from prefix
+.OP \-\-to prefix
+.OP \-\-apply
 .YS
 .
 .SH DESCRIPTION
@@ -452,6 +455,48 @@ Removing a subtree is therefore explicit:
 .RB ` \(aq/a/b/.*\(aq '.
 Prints the number of rows removed.
 .TP
+.BI move\-tree " \fB\-\-from\fP old \fB\-\-to\fP new \fR[\fP\fB\-\-apply\fP\fR]\fP"
+Move the recorded paths of a tree: every path that starts with
+.IR old /
+starts with
+.IR new /
+instead.
+Nothing else in the row changes, so no file's contents are read and nothing is
+rehashed.
+Use it after a tree moved to another volume with the same subtree below it,
+or after a mount point moved.
+.B Without \-\-apply it only reports.
+.IP
+The match is the literal path followed by
+.BR / ,
+so
+.B /a/Video
+does not take
+.BR /a/VideoX ,
+and
+.B _
+and
+.B %
+match only themselves.
+Both paths must be absolute, with no trailing
+.BR / ,
+and neither may be inside the other.
+.IP
+Each new path is checked with
+.BR lstat :
+it must be a regular file with the recorded size and a modification time
+within 1 ms of the recorded one.
+Every problem is listed, but the rows move anyway;
+.B audit\-db
+finds them later.
+A new path that is already recorded stops the move, and nothing moves.
+All rows move in one transaction.
+.B last_verified
+is kept, because the contents did not change.
+The checkpoint of a stopped scan and the run records keep their old paths.
+.B Exits 3
+if a new path is already recorded or a new path did not check out.
+.TP
 .BI compare\-directories " \fB\-\-dirA\fP a \fB\-\-dirB\fP b"
 Hash both trees in full, in process, and report the files unique to each.
 .B Ignores the database entirely
@@ -697,6 +742,17 @@ path silently interpreted as a pattern deletes siblings.
 .B audit\-db
 only: report every change the audit would make, and make none of them.
 .TP
+.BI \-\-from " old" "\fR, \fP\-\-to" " new"
+.B move\-tree
+only: the path of the tree as it is recorded, and the path it has now.
+.TP
+.B \-\-apply
+.B move\-tree
+only: move the rows.
+Without it,
+.B move\-tree
+only reports.
+.TP
 .B \-\-prune\-missing\-dirs
 .B audit\-db
 only: also remove rows whose parent directory is gone.
@@ -740,6 +796,10 @@ this leaves a partial index behind \(em and a partial index
 because the database looks the same whether a file was absent from the tree or
 merely unreadable.
 .B This is the status an unattended run must check.
+.IP
+.B move\-tree
+also exits 3: a new path is already recorded, so nothing moved, or a new path
+is missing or is not the recorded file.
 .TP
 .B 4
 .B verify\-db

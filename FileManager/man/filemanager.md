@@ -20,7 +20,7 @@ filemanager action [path] [--db-path path] [--threads n] [--min-size bytes]
     [--keep-path-prefix list] [--filter rule] [--exclude pattern] [--include
     pattern] [--filter-from file] [--max-runtime duration] [--depth n] [--runs n]
     [--removed-log file] [--dirA path] [--dirB path] [--regex] [--dry-run]
-    [--prune-missing-dirs]
+    [--prune-missing-dirs] [--from prefix] [--to prefix] [--apply]
 ```
 
 ## DESCRIPTION
@@ -253,6 +253,25 @@ require *path*. The six actions that compare checksums, which are **scan**,
   Removing a subtree is therefore explicit: `'/a/b/.*'`. Prints the number of rows
   removed.
 
+- **move-tree** **--from** *old* **--to** *new* \[**--apply**\]
+
+  Move the recorded paths of a tree: every path that starts with *old*/ starts with
+  *new*/ instead. Nothing else in the row changes, so no file's contents are read and
+  nothing is rehashed. Use it after a tree moved to another volume with the same subtree
+  below it, or after a mount point moved. **Without --apply it only reports.**
+
+  The match is the literal path followed by **/**, so **/a/Video** does not take
+  **/a/VideoX**, and **\_** and **%** match only themselves. Both paths must be
+  absolute, with no trailing **/**, and neither may be inside the other.
+
+  Each new path is checked with **lstat**: it must be a regular file with the recorded
+  size and a modification time within 1 ms of the recorded one. Every problem is listed,
+  but the rows move anyway; **audit-db** finds them later. A new path that is already
+  recorded stops the move, and nothing moves. All rows move in one transaction.
+  **last_verified** is kept, because the contents did not change. The checkpoint of a
+  stopped scan and the run records keep their old paths. **Exits 3** if a new path is
+  already recorded or a new path did not check out.
+
 - **compare-directories** **--dirA** *a* **--dirB** *b*
 
   Hash both trees in full, in process, and report the files unique to each. **Ignores
@@ -398,6 +417,14 @@ require *path*. The six actions that compare checksums, which are **scan**,
 
   **audit-db** only: report every change the audit would make, and make none of them.
 
+- **--from** *old*, **--to** *new*
+
+  **move-tree** only: the path of the tree as it is recorded, and the path it has now.
+
+- **--apply**
+
+  **move-tree** only: move the rows. Without it, **move-tree** only reports.
+
 - **--prune-missing-dirs**
 
   **audit-db** only: also remove rows whose parent directory is gone. Off by default;
@@ -434,6 +461,9 @@ An invalid invocation exits non-zero, so a caller under `set -e` stops.
   leaves a partial index behind — and a partial index **cannot be detected afterwards,**
   because the database looks the same whether a file was absent from the tree or merely
   unreadable. **This is the status an unattended run must check.**
+
+  **move-tree** also exits 3: a new path is already recorded, so nothing moved, or a new
+  path is missing or is not the recorded file.
 
 - **4**
 
