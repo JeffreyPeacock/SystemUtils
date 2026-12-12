@@ -1912,3 +1912,52 @@ never true for NULL, so the two reports disagreed.
   `report-duplicate-sizes` and to add its lines to the end of the script.
 
 **Related issues:** #134, #4, #22, #104
+
+---
+
+## move-tree rewrites the paths of a tree that moved (#137)
+
+**The problem.** Video trees move between external volumes with the same
+subtree below them, and mount points move. After a move, every row under the
+old path names a file that is gone. The only remedy was `audit-db`, which
+removes those rows, and a new `scan`, which rehashes every file. On large
+trees on mechanical or USB-attached disks that rehash takes days, and the
+contents did not change.
+
+**The decision.** A new action, `move-tree --from OLD --to NEW`, replaces the
+leading `OLD` of every path under `OLD/` with `NEW` and changes nothing else in
+the row. The owner decided four points on 2026-12-11:
+
+- It only reports unless `--apply` is given. A mistake in `--to` costs nothing
+  until the operator has read the report.
+- It keeps `last_verified`. The schema trigger `last_verified_on_change`
+  clears it on any change of `path`, so `db.move_tree` saves the values and
+  writes them back in the same transaction. An update of `last_verified`
+  alone does not fire the trigger. The contents did not change, so the last
+  match still holds.
+- It checks each new path with `lstat` (a regular file, the recorded size, an
+  mtime within 1 ms) and lists every problem, but moves the rows anyway.
+  `audit-db` finds those rows later. The check reads no contents.
+- `scan_state` and `runs` keep the old paths. `runs` is history. A checkpoint
+  is keyed by the exact path list of its scan, so a scan of the new path
+  starts a new walk and never uses the old checkpoint.
+
+A new path that is already recorded stops the move, because `path` is UNIQUE.
+The check runs before the report and again inside the one transaction
+(`BEGIN IMMEDIATE`), so a row recorded in between cannot make the move fail
+halfway. The match is `substr(path, 1, n) = OLD || '/'`: the `/` keeps
+`/a/Video` from taking `/a/VideoX`, and `LIKE` is not used because `_` and `%`
+are wildcards in it and it ignores case (#96). The two paths must be absolute
+and normalized, and neither may be inside the other, so no moved path can land
+on another moved path. Exit 3 on a conflict or a file problem.
+
+**What was ruled out.**
+
+- *Refusing the move on a file problem.* Offered with an `--allow-missing`
+  override; the owner chose to list and move.
+- *Moving the checkpoints too.* A stopped scan of the old path would resume as
+  a scan of the new path, but the owner kept both tables as they are.
+- *A backup copy before the move.* The one-off script for the first Video move
+  made one. The action relies on the dry run and the single transaction.
+
+**Related issues:** #137, #96, #121, #123, #124

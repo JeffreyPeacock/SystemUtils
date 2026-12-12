@@ -3,7 +3,7 @@
 The SystemUtils project board (#14) on GitHub holds the authoritative detail; this doc is the
 at-a-glance ordering view the board doesn't give cleanly.
 
-**Snapshot:** 2026-12-11 21:44 MST · 12 open · 11 Backlog, 1 In Progress
+**Snapshot:** 2026-12-11 22:11 MST · 14 open · 13 Backlog, 1 In Progress
 
 |  Pri   |  #  |    Status   |    Area   | Title | Note |
 |:------:|:---:|:-----------:|:---------:|-------|------|
@@ -18,13 +18,15 @@ at-a-glance ordering view the board doesn't give cleanly.
 | **p3** | 119 |   Backlog   |     —     | Epic: verify-db and scan in time-boxed runs that<br>track their own progress | |
 | **p3** | 120 |   Backlog   |  Database | verify-db: take several prefixes in one run, from<br>the command line or a file | |
 | **p3** | 133 |   Backlog   |  Scanning | Walks cross mount points: stay on the filesystem of<br>each given path by default | `os.walk` does not stop at a mount point, so a scan<br>of one path can walk every filesystem mounted below<br>it. Default to one filesystem. Decide first how to<br>detect a mount: `st_dev` also stops at each btrfs<br>subvolume. |
+| **p3** | 139 |   Backlog   | Reporting | verify-db: show progress on the terminal | A verify of a large database runs more than a day<br>with no sign of progress. One status line on a<br>terminal, with `\r` and erase-line only; nothing<br>when stderr is not a terminal. |
 | **p4** |  53 |   Backlog   |    GUI    | New utility: a GUI duplicate browser and editor,<br>separate from the CLI scanner | Carries the decision from #11 — the requirements<br>gap was resolved by making the GUI its own<br>application rather than revising the requirement.<br>Carries the defect from #3 as well: the old GUI<br>wrote `PY_VAR3` , the checkbox object, not a path,<br>so its `rm_commands.txt` was never runnable. Build<br>the path logic outside the widget tree this time.<br>Still needs a name and its own `component:` label. |
+| **p4** | 136 |   Backlog   |  Tooling  | Docs: the mypy opt-out modules have four errors<br>each, not one | The docs say each mypy opt-out module needs one<br>annotation; each needs four. Fix the docs, or add<br>the eight annotations and drop both stanzas. |
 
 ## Tally
 
 | Priority | p1 | p2 | p3 | p4 | p5 | — | Total |
 |----------|---:|---:|---:|---:|---:|--:|------:|
-| Open | 0 | 1 | 10 | 1 | 0 | 0 | 12 |
+| Open | 0 | 1 | 11 | 2 | 0 | 0 | 14 |
 
 &nbsp;
 
