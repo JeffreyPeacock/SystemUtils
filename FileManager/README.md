@@ -85,7 +85,7 @@ python src/main.py help    # every action and option
 
 | Action | What it does |
 |--------|--------------|
-| `scan` | Walk a comma-separated list of directories/files, hash what changed, store it |
+| `scan` | Walk a comma-separated list of directories/files, hash what changed, store it; `--exclude`, `--include`, `--filter` and `--filter-from` leave files and directories out, tested as rsync's walk tests them (#109) |
 | `check-file` | Hash one file and report whether the database already holds a match |
 | `scan-dir-report` | Scan a directory and report duplicates as it goes |
 | `report-duplicates` | Print a bash script that keeps one file of each duplicate group and removes the others with `/usr/bin/rm -fv`; `--keep-path-prefix` chooses the copy to keep, from a comma-separated list of directories in priority order. Filter rules in rsync syntax (`--filter`, `--exclude`, `--include`, `--filter-from`) leave files out of every group (`-`) or protect them (`P`); with a `P` rule, a group keeps every protected file and removes nothing if it has none (#108) |

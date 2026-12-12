@@ -189,3 +189,44 @@ def has_protect_rule(rules: Sequence[Rule]) -> bool:
     """True when any rule is a P rule. Then a group needs a protected copy
     before anything in it is removed (owner, 2026-12-06)."""
     return any(rule.kind == PROTECT for rule in rules)
+
+
+SCAN_RULE_TYPES = (EXCLUDE, INCLUDE)
+
+
+class WalkFilter:
+    """The rules of `scan`, tested as rsync tests them during its walk (#109).
+
+    These are not the rules of the removal script (`Classifier`). The walk
+    tests a directory on its own path when it reaches it, and does not enter
+    a directory whose first matching rule is `-`. It tests a file on its own
+    path. A rule that matches a directory does not decide the files below it
+    (owner, 2026-12-11). So `+ */` lets the walk enter every directory, and a
+    closing `- /tree/**` still leaves out every file that an earlier `+` rule
+    did not keep, as in rsync.
+
+    A path that no rule matches is walked or read. The top of a walk is not
+    tested: it is the path the operator gave.
+    """
+
+    def __init__(self, rules: Sequence[Rule]):
+        bad = [rule.text for rule in rules if rule.kind not in SCAN_RULE_TYPES]
+        if bad:
+            raise RuleError(
+                f"scan takes only - and + rules, because it removes no file; "
+                f"got {', '.join(repr(text) for text in bad)}")
+        self.rules = list(rules)
+
+    def enters(self, directory: str) -> bool:
+        """False when the first rule that matches `directory` is `-`."""
+        for rule in self.rules:
+            if rule.matches_directory(directory):
+                return rule.kind != EXCLUDE
+        return True
+
+    def takes(self, path: str) -> bool:
+        """False when the first rule that matches the file `path` is `-`."""
+        for rule in self.rules:
+            if rule.matches_file(path):
+                return rule.kind != EXCLUDE
+        return True

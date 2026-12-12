@@ -692,13 +692,17 @@ rule instead.
 .TP
 .BI \-\-filter " rule"
 .B report\-duplicates
-only: one filter rule, in the syntax of
+and
+.BR scan :
+one filter rule, in the syntax of
 .BR rsync (1):
 a type, one space, and a pattern.
 The option can be given more than once.
 See
 .B Filter rules
-below.
+and
+.B Filter rules for scan
+below: the two actions read the same rules in different ways.
 An unknown type or an empty pattern exits 1, and so does a filter option on
 any other action.
 .TP
@@ -1250,6 +1254,80 @@ P VIDEO_TS/
 P VIDEO_RM/
 P BDMV/
 .EE
+.SS Filter rules for scan
+.B scan
+takes only
+.B \-
+and
+.B +
+rules, because it removes no file.
+A
+.B P
+or
+.B R
+rule exits 1 before the run header.
+The patterns are the patterns above, but
+.B scan
+tests them as
+.BR rsync (1)
+does during its walk, not in the way of
+.B Filter rules
+above:
+.PP
+When the walk reaches a directory, the directory is tested on its own path.
+If the first rule that matches it is a
+.B \-
+rule, the walk does not enter it.
+.PP
+A file is tested on its own path.
+If the first rule that matches it is a
+.B \-
+rule, it is not read and not recorded.
+A rule that matches a directory does not decide the files below it.
+.PP
+A
+.B +
+rule cannot bring back a file in a directory that the walk does not enter:
+.B "+ keep.txt"
+after
+.B "\- cache/"
+does not record
+.BR cache/keep.txt .
+.PP
+The path given on the command line is not tested, and a file named on the
+command line is read.
+.PP
+So
+.B "+ */"
+lets the walk enter every directory without keeping the files in it.
+With these rules, a scan of
+.B /home
+records only the two settings files of the application and leaves out every
+other file under
+.BR /home/user/.app :
+.PP
+.EX
++ /home/user/.app/profiles.ini
++ /home/user/.app/*/prefs.js
++ */
+\- /home/user/.app/**
+.EE
+.PP
+For
+.BR report\-duplicates ,
+.B "+ */"
+matches every directory above every file and so decides every file.
+.PP
+The run header lists each rule in order.
+The summary gives the number of excluded files and directories.
+.B scan
+does not delete the rows already recorded under an excluded path.
+It gives their number.
+.B audit\-db
+does not remove them either, because the files still exist.
+.B remove\-record \-\-regex
+removes them on purpose.
+An exclusion does not change the exit status.
 .SS Choosing between scan and verify\-db
 They answer different questions and neither substitutes for the other.
 .B scan

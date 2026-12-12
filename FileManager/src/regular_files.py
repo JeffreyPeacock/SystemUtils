@@ -29,6 +29,8 @@ import threading
 from collections import Counter
 from collections.abc import Iterator
 
+from src.filter_rules import WalkFilter
+
 
 def file_kind(mode: int) -> str:
     """Name the type of a file from its `st_mode`, for logs and summaries."""
@@ -98,6 +100,27 @@ class SkippedEntries:
         return f"skipped {total} not regular file(s), not read: {kinds}"
 
 
+class ExcludedEntries:
+    """What filter rules left out of a scan's walk (#109): the directories
+    not entered and the files not read. The paths are kept so that the scan
+    can count the rows already recorded under them, which it leaves."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.directories: list[str] = []
+        self.files: list[str] = []
+
+    def record_directory(self, path: str) -> None:
+        logging.info(f"EXCLUDED by a filter rule, not entered: {path}")
+        with self._lock:
+            self.directories.append(path)
+
+    def record_file(self, path: str) -> None:
+        logging.debug(f"EXCLUDED by a filter rule, not read: {path}")
+        with self._lock:
+            self.files.append(path)
+
+
 def walk_key(top: str, path: str) -> list[tuple[int, str]] | None:
     """The place of `path` in the order of `walk_regular_files(top)` (#123).
 
@@ -114,7 +137,9 @@ def walk_key(top: str, path: str) -> list[tuple[int, str]] | None:
 
 
 def walk_regular_files(top: str, skipped: SkippedEntries,
-                       resume_after: str | None = None) -> Iterator[str]:
+                       resume_after: str | None = None,
+                       walk_filter: WalkFilter | None = None,
+                       excluded: ExcludedEntries | None = None) -> Iterator[str]:
     """Yield every regular file under `top`, never following a symlink.
 
     Every other entry is passed to `skipped.record` -- including a symlink to a
@@ -130,7 +155,13 @@ def walk_regular_files(top: str, skipped: SkippedEntries,
     files after that path in this order, and it does not enter a directory
     whose whole subtree comes before it. A `resume_after` that is not below
     `top` is not used.
+
+    With `walk_filter` (#109), a directory the rules exclude is not entered
+    and a file they exclude is not read, and each is passed to `excluded`.
+    `top` itself is not tested.
     """
+    if walk_filter is not None and excluded is None:
+        raise ValueError("a walk_filter needs an ExcludedEntries to count into")
     after = walk_key(top, resume_after) if resume_after else None
     for root, dirs, files in os.walk(top):
         dirs.sort()
@@ -140,16 +171,27 @@ def walk_regular_files(top: str, skipped: SkippedEntries,
             prefix = [] if here is None else here[:-1]
             dirs[:] = [name for name in dirs
                        if not prefix + [(1, name)] < after[:depth + 1]]
+        entered = []
         for name in dirs:
             path = os.path.join(root, name)
             if os.path.islink(path):
                 skipped.record(path, "symlink")
+            elif (walk_filter is not None and excluded is not None
+                  and not walk_filter.enters(path)):
+                excluded.record_directory(path)
+            else:
+                entered.append(name)
+        dirs[:] = entered
         for name in sorted(files):
             path = os.path.join(root, name)
             if after is not None:
                 if (walk_key(top, path) or []) <= after:
                     continue
                 after = None
+            if (walk_filter is not None and excluded is not None
+                    and not walk_filter.takes(path)):
+                excluded.record_file(path)
+                continue
             try:
                 st = os.lstat(path)
             except OSError:

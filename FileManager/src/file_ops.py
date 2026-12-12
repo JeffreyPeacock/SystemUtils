@@ -19,7 +19,8 @@ from src import db as _db
 from src.md5sum import compute_md5, hash_file
 from src.utils import display_path, is_valid_utf8, name_to_rename, shell_quoted
 from src.regular_files import (
-    NotARegularFile, SkippedEntries, file_kind, require_regular_file,
+    ExcludedEntries, NotARegularFile, SkippedEntries, file_kind,
+    require_regular_file,
     walk_regular_files,
 )
 
@@ -82,8 +83,15 @@ class ScanTally:
     counts are read only after the workers have been joined.
     """
 
-    def __init__(self, min_size=0):
+    def __init__(self, min_size=0, walk_filter=None):
         self._lock = threading.Lock()
+        # `scan` filter rules (#109), carried here for the same reason as
+        # min_size. What they left out is counted in `excluded`, and the
+        # rows already recorded under it, which the scan leaves, in
+        # `left_rows` (set by main after the walk).
+        self.walk_filter = walk_filter
+        self.excluded = ExcludedEntries()
+        self.left_rows = None
         # `scan --min-size` (#105). Carried on the tally because the tally
         # already reaches every worker; 0 records every regular file.
         self.min_size = min_size
@@ -176,6 +184,15 @@ class ScanTally:
                 f"({self.min_size} bytes), not read; "
                 f"removed {self.removed_below_min_size} row(s) below min size"
             )
+        if self.walk_filter is not None:
+            lines.append(
+                f"skipped {len(self.excluded.files)} excluded file(s) and "
+                f"{len(self.excluded.directories)} excluded director(ies), "
+                f"not read")
+            if self.left_rows is not None:
+                lines.append(
+                    f"left {self.left_rows} recorded row(s) under excluded "
+                    f"paths; scan does not delete them")
         not_regular = self.not_regular.summary_line()
         if not_regular:
             lines.append(not_regular)
@@ -309,7 +326,9 @@ def scan_dir(path, db_path, num_threads, tally=None, control=None,
         # failure, which makes `scan` exit 3 (#57).
         try:
             for file_path in walk_regular_files(path, tally.not_regular,
-                                                resume_after):
+                                                resume_after,
+                                                tally.walk_filter,
+                                                tally.excluded):
                 if control is not None and control.reason:
                     tally.note_stop(control)
                     break

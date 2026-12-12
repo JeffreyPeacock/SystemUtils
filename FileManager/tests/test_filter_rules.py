@@ -222,15 +222,12 @@ def _report(run_cli, db_path: str, *args: str):
                    db_path)
 
 
-@pytest.mark.parametrize("action", ["audit-db", "verify-db", "scan"])
-def test_a_filter_option_on_another_action_exits_1(run_cli, db_path, tmp_path,
-                                                   action):
-    args = ["--exclude", "x", action, "--db-path", db_path]
-    if action == "scan":
-        args = ["--min-size", "0", *args, str(tmp_path)]
-    result = run_cli(*args)
+@pytest.mark.parametrize("action", ["audit-db", "verify-db"])
+def test_a_filter_option_on_another_action_exits_1(run_cli, db_path, action):
+    """scan takes the filter options since #109; these actions do not."""
+    result = run_cli("--exclude", "x", action, "--db-path", db_path)
     assert result.exit_code == 1
-    assert "apply only to report-duplicates" in result.stdout
+    assert "apply only to report-duplicates and scan" in result.stdout
 
 
 def test_keep_path_prefix_with_a_filter_rule_exits_1(run_cli, db_path):
