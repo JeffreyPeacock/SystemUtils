@@ -267,6 +267,17 @@ lines of
 The script sets
 .BR LC_ALL=C ,
 so that output has the same form on every machine.
+.IP
+The script ends with two summaries, as comments.
+The first counts this script: its groups, the files it keeps and removes, and
+the bytes it frees.
+The second is the output of
+.B report\-duplicate\-sizes
+for the whole database, with no keep rule, filter,
+.B \-\-prefix
+or
+.BR \-\-min\-size ,
+so the two can differ.
 .TP
 .B audit\-db
 Re-verify every recorded path: drop rows for files that no longer exist, rehash
@@ -367,7 +378,21 @@ since the run started.
 and 4 wins over 3, which wins over 6.
 .TP
 .B report\-duplicate\-sizes
-Print the total size occupied by duplicate files.
+Print how many duplicate copies are recorded and the space that removing them
+would reclaim.
+A group is the set of files that share one checksum, and its copies are every
+file of the group but one.
+The report prints the number of groups, the number of copies, the reclaimable
+size in bytes and in MiB, GiB or TiB, and how many of the copies are empty
+files.
+If some copies have no recorded size, a last line says how many; their bytes
+are not in the total.
+A row with no checksum is in no group.
+The report applies no keep rule, filter or
+.BR \-\-min\-size :
+it is the most that a removal script from
+.B report\-duplicates
+can remove.
 .TP
 .BI report\-prefix\-count " \fB\-\-prefix\fP prefix"
 Print how many recorded paths begin with

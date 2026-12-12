@@ -156,6 +156,11 @@ require *path*. The six actions that compare checksums, which are **scan**,
   group or a copy.** Its standard output holds only the `removed '...'` lines of **rm
   -v**. The script sets **LC_ALL=C**, so that output has the same form on every machine.
 
+  The script ends with two summaries, as comments. The first counts this script: its
+  groups, the files it keeps and removes, and the bytes it frees. The second is the
+  output of **report-duplicate-sizes** for the whole database, with no keep rule,
+  filter, **--prefix** or **--min-size**, so the two can differ.
+
 - **audit-db**
 
   Re-verify every recorded path: drop rows for files that no longer exist, rehash those
@@ -209,7 +214,14 @@ require *path*. The six actions that compare checksums, which are **scan**,
 
 - **report-duplicate-sizes**
 
-  Print the total size occupied by duplicate files.
+  Print how many duplicate copies are recorded and the space that removing them would
+  reclaim. A group is the set of files that share one checksum, and its copies are every
+  file of the group but one. The report prints the number of groups, the number of
+  copies, the reclaimable size in bytes and in MiB, GiB or TiB, and how many of the
+  copies are empty files. If some copies have no recorded size, a last line says how
+  many; their bytes are not in the total. A row with no checksum is in no group. The
+  report applies no keep rule, filter or **--min-size**: it is the most that a removal
+  script from **report-duplicates** can remove.
 
 - **report-prefix-count** **--prefix** *prefix*
 

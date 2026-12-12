@@ -152,39 +152,64 @@ def report_files_with_more_than_1_duplicate(db_path):
 
 def report_duplicate_sizes(db_path):
     """
-    Report the space that deleting the redundant copies would reclaim.
+    Report how many redundant copies the database holds, and the space that
+    removing them would reclaim.
 
-    Two defects lived here:
+    A group is the set of files that share one checksum. Removing every file
+    of a group but one keeps the content, so the copies of a group are its
+    count less one, and the bytes are its size times that (#4: the total was
+    once halved, which is exact only for a pair). The report applies no keep
+    rule, filter or --min-size: it is the upper bound of what a removal script
+    from `report-duplicates` can remove.
 
-      The total was halved (#4). That is exact for a group of two and wrong
-      above it -- a file with four copies has THREE redundant, not two, so the
-      old figure understated by 25%, and by 40% at ten copies. The reclaimable
-      size per group is (count - 1) x size, which is what the SQL computes now.
-
-      An empty result crashed (#22). SUM over no rows is NULL, and the division
-      happened BEFORE the `if total_size:` guard that reads as protection
-      against exactly that -- so a database with no duplicates raised TypeError
-      and the "No duplicate files found." branch was unreachable.
+    Empty files are counted as copies and add no bytes. Every empty file has
+    the same checksum, and `report-duplicates --min-size 1` leaves them out,
+    so the report gives their number on its own line. A copy with no recorded
+    size is counted, and its bytes cannot be: the report says how many, rather
+    than add nothing for them without a word.
 
     Args:
         db_path (str): The path to the database file.
     """
-    # One row per duplicated checksum: the size of a single copy and how many
-    # copies exist. Summing size * (n - 1) leaves one copy of each intact.
+    for line in duplicate_size_lines(db_path):
+        print(line)
+
+
+def duplicate_size_lines(db_path):
+    """The lines of `report_duplicate_sizes`, for that action and for the end
+    of the removal script, which prints each one as a comment (#134)."""
     groups = duplicate_group_sizes(db_path)
+    if not groups:
+        return ["No duplicate files found."]
 
-    reclaimable = sum(size * (count - 1) for size, count in groups if size is not None)
+    copies = sum(count - 1 for _size, count in groups)
+    empty = sum(count - 1 for size, count in groups if size == 0)
+    unknown = sum(count - 1 for size, count in groups if size is None)
+    reclaimable = sum(size * (count - 1) for size, count in groups
+                      if size is not None)
 
-    if not groups or reclaimable <= 0:
-        print("No duplicate files found.")
-        return
+    lines = [
+        f"duplicate groups : {len(groups):,} "
+        f"(checksums held by two or more files)",
+        f"duplicate copies : {copies:,} (every file of a group but one)",
+        f"reclaimable      : {reclaimable:,} bytes ({_binary_size(reclaimable)}), "
+        f"if every copy is removed",
+        f"empty copies     : {empty:,} of the copies are empty files, 0 bytes "
+        f"(report-duplicates --min-size 1 leaves them out)",
+    ]
+    if unknown:
+        lines.append(f"size unknown     : {unknown:,} of the copies have no "
+                     f"recorded size; their bytes are not in the total")
+    return lines
 
-    if reclaimable >= 1024 ** 4:
-        print(f"Total size of duplicate files: {reclaimable / 1024 ** 4:.2f} TB")
-    elif reclaimable >= 1024 ** 3:
-        print(f"Total size of duplicate files: {reclaimable / 1024 ** 3:.2f} GB")
-    else:
-        print(f"Total size of duplicate files: {reclaimable / 1024 ** 2:.2f} MB")
+
+def _binary_size(size):
+    """`size` bytes in the largest of MiB, GiB and TiB that is 1 or more,
+    MiB below that. The units are powers of 1024, so they are named so."""
+    for unit, power in (("TiB", 4), ("GiB", 3)):
+        if size >= 1024 ** power:
+            return f"{size / 1024 ** power:.2f} {unit}"
+    return f"{size / 1024 ** 2:.2f} MiB"
 
 
 def report_prefix_count(db_path, prefix):
