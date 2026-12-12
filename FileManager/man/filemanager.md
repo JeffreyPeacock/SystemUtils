@@ -384,10 +384,11 @@ require *path*. The six actions that compare checksums, which are **scan**,
 
 - **--filter** *rule*
 
-  **report-duplicates** only: one filter rule, in the syntax of **rsync**(1): a type,
-  one space, and a pattern. The option can be given more than once. See **Filter rules**
-  below. An unknown type or an empty pattern exits 1, and so does a filter option on any
-  other action.
+  **report-duplicates** and **scan**: one filter rule, in the syntax of **rsync**(1): a
+  type, one space, and a pattern. The option can be given more than once. See **Filter
+  rules** and **Filter rules for scan** below: the two actions read the same rules in
+  different ways. An unknown type or an empty pattern exits 1, and so does a filter
+  option on any other action.
 
 - **--exclude** *pattern*\
   **--include** *pattern*
@@ -787,6 +788,46 @@ P VIDEO_TS/
 P VIDEO_RM/
 P BDMV/
 ```
+
+### Filter rules for scan
+
+**scan** takes only **-** and **+** rules, because it removes no file. A **P** or **R**
+rule exits 1 before the run header. The patterns are the patterns above, but **scan**
+tests them as **rsync**(1) does during its walk, not in the way of **Filter rules**
+above:
+
+When the walk reaches a directory, the directory is tested on its own path. If the first
+rule that matches it is a **-** rule, the walk does not enter it.
+
+A file is tested on its own path. If the first rule that matches it is a **-** rule, it
+is not read and not recorded. A rule that matches a directory does not decide the files
+below it.
+
+A **+** rule cannot bring back a file in a directory that the walk does not enter: **+
+keep.txt** after **- cache/** does not record **cache/keep.txt**.
+
+The path given on the command line is not tested, and a file named on the command line
+is read.
+
+So **+ \*/** lets the walk enter every directory without keeping the files in it. With
+these rules, a scan of **/home** records only the two settings files of the application
+and leaves out every other file under **/home/user/.app**:
+
+```
++ /home/user/.app/profiles.ini
++ /home/user/.app/*/prefs.js
++ */
+- /home/user/.app/**
+```
+
+For **report-duplicates**, **+ \*/** matches every directory above every file and so
+decides every file.
+
+The run header lists each rule in order. The summary gives the number of excluded files
+and directories. **scan** does not delete the rows already recorded under an excluded
+path. It gives their number. **audit-db** does not remove them either, because the files
+still exist. **remove-record --regex** removes them on purpose. An exclusion does not
+change the exit status.
 
 ### Choosing between scan and verify-db
 

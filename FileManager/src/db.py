@@ -985,6 +985,34 @@ def move_tree(db_path, old, new):
                            description=f"move the rows under {old} to {new}")
 
 
+# Paths per IN query: under SQLite's default limit of variables.
+COUNT_CHUNK = 500
+
+
+def count_rows_under(db_path, directories, files):
+    """How many recorded rows lie under `directories` or are `files` (#109).
+
+    A scan with filter rules does not enter an excluded directory and does
+    not read an excluded file, and it leaves their rows (owner, 2026-12-11).
+    This counts those rows so the summary can say so. A directory matches on
+    its path and "/", not LIKE (#96).
+    """
+    def work(conn):
+        total = 0
+        for directory in directories:
+            total += conn.execute(
+                "SELECT COUNT(*) FROM files WHERE substr(path, 1, ?) = ?",
+                (len(directory) + 1, directory + "/")).fetchone()[0]
+        for start in range(0, len(files), COUNT_CHUNK):
+            chunk = files[start:start + COUNT_CHUNK]
+            total += conn.execute(
+                f"SELECT COUNT(*) FROM files WHERE path IN "
+                f"({','.join('?' * len(chunk))})", chunk).fetchone()[0]
+        return total
+    return with_connection(db_path, work,
+                           description="count the rows under excluded paths")
+
+
 def get_md5_by_path(db_path, file_path):
     """
     Retrieve the MD5 checksum of a file from the database.

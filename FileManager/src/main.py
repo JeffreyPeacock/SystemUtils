@@ -15,14 +15,15 @@ import argparse
 from collections.abc import Callable
 from src.db import (
     AuditCounts, bytes_verified_since, clear_scan_checkpoint,
-    count_below_min_size, finish_run, start_run,
+    count_below_min_size, count_rows_under, finish_run, start_run,
     save_scan_checkpoint, scan_checkpoint,
     SchemaProblem, initialize_db, audit_db, find_duplicate_groups, get_file_info,
     get_md5_by_path, iter_recorded_checksums, scan_and_report_unique_files,
     remove_record_by_path, remove_records_by_regex,
 )
 from src.filter_rules import (
-    Classifier, RuleError, has_protect_rule, parse_rules, rules_from_lines,
+    Classifier, RuleError, WalkFilter, has_protect_rule, parse_rules,
+    rules_from_lines,
 )
 from src.file_ops import (
     scan, check_file, process_file, ScanTally, verify_db,
@@ -230,9 +231,16 @@ def usage():
                             Without it, the script keeps the first path, or the
                             original name when the first path is a "(N)" copy,
                             and a warning is printed.
-        --filter            report-duplicates only: one filter rule in rsync
+        --filter            report-duplicates and scan: one filter rule in rsync
                             syntax, a type, one space and a pattern. Can be
-                            given more than once. The first rule that matches a
+                            given more than once.
+                            scan takes only - and + rules and tests them as
+                            rsync does in its walk: a directory whose first
+                            matching rule is - is not entered, and a file is
+                            tested on its own path, so '+ */' enters every
+                            directory without keeping its files. The rows of
+                            excluded paths are left in the database.
+                            report-duplicates: the first rule that matches a
                             file, or a directory above it, decides:
                               - PATTERN  the file is in no group, never removed
                               + PATTERN  the file is treated normally
@@ -502,11 +510,11 @@ def _parse_filters(action, entries, keep_prefixes):
     """
     if not entries:
         return [], None
-    if action != 'report-duplicates':
+    if action not in ('report-duplicates', 'scan'):
         return None, (f"the filter options (--filter, --exclude, --include, "
-                      f"--filter-from) apply only to report-duplicates, not "
-                      f"to {action}")
-    if keep_prefixes:
+                      f"--filter-from) apply only to report-duplicates and "
+                      f"scan, not to {action}")
+    if keep_prefixes and action == 'report-duplicates':
         return None, ("--keep-path-prefix cannot be used with a filter rule: "
                       "the two choose the kept file in different ways. Use "
                       "'P PREFIX/' instead")
@@ -524,7 +532,10 @@ def _parse_filters(action, entries, keep_prefixes):
         else:
             texts.append(f"{kind} {value}")
     try:
-        return parse_rules(texts), None
+        rules = parse_rules(texts)
+        if action == 'scan':
+            WalkFilter(rules)       # refuses P and R rules (#109)
+        return rules, None
     except RuleError as exc:
         return None, str(exc)
 
@@ -1067,7 +1078,11 @@ def main():
         paths = [path.strip() for path in args.path.split(',')] if args.path else []
         # One tally across every path in the comma-separated list: the caller
         # asked for one scan, so one answer about whether it was complete.
-        tally = ScanTally(min_size)
+        # #109: scan reads the rules as rsync's walk does, not as the removal
+        # script does (owner, 2026-12-11).
+        tally = ScanTally(min_size, WalkFilter(rules) if rules else None)
+        for number, rule in enumerate(rules, start=1):
+            print(f"filter rule {number} : {display_path(rule.text)}")
         control = RunControl(max_runtime)
         started = int(time.time() * 1000)
         run_id = start_run(db_path, 'scan', ','.join(paths), max_runtime,
@@ -1076,6 +1091,9 @@ def main():
             with stop_on_signals(control):
                 _scan_with_checkpoint(paths, db_path, args.threads, tally,
                                       control)
+            if tally.walk_filter is not None:
+                tally.left_rows = count_rows_under(
+                    db_path, tally.excluded.directories, tally.excluded.files)
         except BaseException:
             finish_run(db_path, run_id, int(time.time() * 1000), 'error', {})
             raise
