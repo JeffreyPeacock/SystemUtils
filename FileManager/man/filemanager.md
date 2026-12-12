@@ -21,6 +21,7 @@ filemanager action [path] [--db-path path] [--threads n] [--min-size bytes]
     pattern] [--filter-from file] [--max-runtime duration] [--depth n] [--runs n]
     [--removed-log file] [--dirA path] [--dirB path] [--regex] [--dry-run]
     [--prune-missing-dirs] [--from prefix] [--to prefix] [--apply]
+    [--cross-mounts]
 ```
 
 ## DESCRIPTION
@@ -425,6 +426,11 @@ require *path*. The six actions that compare checksums, which are **scan**,
 
   **move-tree** only: move the rows. Without it, **move-tree** only reports.
 
+- **--cross-mounts**
+
+  **scan**, **scan-dir-report**, **scan-unique-files** and **compare-directories** only:
+  enter the mount points below the paths given. See **Mount points** below.
+
 - **--prune-missing-dirs**
 
   **audit-db** only: also remove rows whose parent directory is gone. Off by default;
@@ -478,8 +484,10 @@ An invalid invocation exits non-zero, so a caller under `set -e` stops.
   not exist, is not a directory, cannot be written when the database file has to be
   created, or cannot be checked at all (#69). Or the database's schema version is newer
   than this build knows, or older and this user cannot write the database to migrate it
-  (#121). **Nothing was read or recorded.** The message names the directory, or each
-  condition that blocks the migration. Not 1: the argument was well formed.
+  (#121). Or an action that walks a tree cannot read the mount table
+  **/proc/self/mountinfo** and **--cross-mounts** was not given (#133). **Nothing was
+  read or recorded.** The message names the directory, or each condition that blocks the
+  migration. Not 1: the argument was well formed.
 
 - **6**
 
@@ -807,6 +815,21 @@ characters; the walk waits when the hashing workers fall behind (#67). Longer pa
 about one byte more per character. **verify-db** is not bounded: it materialises every
 row it will check before it starts, on the order of 1.3 GiB for 5.6 million rows; see
 **BUGS**.
+
+### Mount points
+
+A walk stays on the filesystem of each path it is given. **scan**, **scan-dir-report**,
+**scan-unique-files** and **compare-directories** do not enter a directory below that
+path if the mount table **/proc/self/mountinfo** lists it as a mount point, a bind mount
+included. The table is read once, at the start of the run, so a mount made during the
+run is not seen. The path given is walked even if it is a mount point. A btrfs subvolume
+that is not mounted has a device number of its own, but it is not a mount point, so the
+walk enters it.
+
+The summary lists every mount point that the walk did not enter. That does not change
+the exit status. **--cross-mounts** enters them. If the mount table cannot be read, the
+run exits 5 before it walks, because it cannot tell a mount point from a directory.
+**--cross-mounts** does not read the table.
 
 ### Database placement
 

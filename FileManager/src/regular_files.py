@@ -22,8 +22,11 @@ This module is the one definition of that rule. Each walk goes through
 between the check and the `open()` is still refused).
 """
 
+from __future__ import annotations
+
 import logging
 import os
+import re
 import stat
 import threading
 from collections import Counter
@@ -82,11 +85,29 @@ class SkippedEntries:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.by_kind: Counter[str] = Counter()
+        self.mount_points: list[str] = []
 
     def record(self, path: str, kind: str) -> None:
         logging.info(f"NOT REGULAR ({kind}), skipped: {path}")
         with self._lock:
             self.by_kind[kind] += 1
+
+    def record_mount_point(self, path: str) -> None:
+        """A directory below the walked path that is a mount point, not
+        entered (#133)."""
+        logging.info(f"MOUNT POINT, not entered: {path}")
+        with self._lock:
+            self.mount_points.append(path)
+
+    def mount_line(self) -> str | None:
+        """One line for a run summary, or None when no mount point was met."""
+        with self._lock:
+            if not self.mount_points:
+                return None
+            listed = ", ".join(self.mount_points)
+            return (f"did not enter {len(self.mount_points)} mount point(s), "
+                    f"another filesystem (--cross-mounts enters them): "
+                    f"{listed}")
 
     def summary_line(self) -> str | None:
         """One line for a run summary, or None when nothing was skipped."""
@@ -96,6 +117,67 @@ class SkippedEntries:
             total = sum(self.by_kind.values())
             kinds = ", ".join(f"{kind} {n}" for kind, n in sorted(self.by_kind.items()))
         return f"skipped {total} not regular file(s), not read: {kinds}"
+
+
+MOUNT_TABLE = "/proc/self/mountinfo"
+
+
+class MountTable:
+    """The mount points of this process, from the kernel's mount table (#133).
+
+    The owner chose the table over a change of `st_dev` (2026-12-11): each
+    btrfs subvolume has its own device number without being a mount point,
+    and `st_dev` misses a bind mount of the same filesystem. The table lists
+    every mount point, bind mounts included. It is read once, so a mount made
+    during the run is not seen.
+    """
+
+    def __init__(self, points: set[str]):
+        self.points = points
+
+    @classmethod
+    def read(cls, path: str = MOUNT_TABLE) -> MountTable:
+        """Raises OSError when the table cannot be read."""
+        with open(path, "rb") as table:
+            text = table.read()
+        points = set()
+        for line in text.splitlines():
+            fields = line.split(b" ")
+            if len(fields) > 4:
+                # The kernel writes a space, tab, newline or backslash in a
+                # path as a backslash and three octal digits.
+                point = re.sub(rb"\\([0-7]{3})",
+                               lambda m: bytes([int(m.group(1), 8)]),
+                               fields[4])
+                points.add(os.fsdecode(point))
+        return cls(points)
+
+    def is_mount_point(self, real_path: str) -> bool:
+        return real_path in self.points
+
+
+_mounts: dict[str, MountTable | None] = {"table": None}
+
+
+def stay_on_filesystem(table: MountTable) -> None:
+    """Every walk from now on does not enter a directory that `table` lists
+    as a mount point. The default, with the table read at the first walk."""
+    _mounts["table"] = table
+    _mounts.pop("cross", None)
+
+
+def cross_mounts() -> None:
+    """Every walk from now on enters mount points (`--cross-mounts`)."""
+    _mounts["cross"] = None
+
+
+def _mount_table() -> MountTable | None:
+    """The table the walks use, or None when they cross mount points."""
+    if "cross" in _mounts:
+        return None
+    if _mounts["table"] is None:
+        _mounts["table"] = MountTable.read()
+    return _mounts["table"]
 
 
 def walk_key(top: str, path: str) -> list[tuple[int, str]] | None:
@@ -130,7 +212,16 @@ def walk_regular_files(top: str, skipped: SkippedEntries,
     files after that path in this order, and it does not enter a directory
     whose whole subtree comes before it. A `resume_after` that is not below
     `top` is not used.
+
+    A directory below `top` that is a mount point is not entered and is
+    passed to `skipped.record_mount_point`, unless `cross_mounts()` was
+    called (#133). `top` itself is walked even when it is a mount point. The
+    mount table holds real paths, so each directory is compared as the real
+    path of `top` and its path below it: below `top` the walk follows no
+    symlink, so that is its real path.
     """
+    table = _mount_table()
+    real_top = os.path.realpath(top) if table is not None else top
     after = walk_key(top, resume_after) if resume_after else None
     for root, dirs, files in os.walk(top):
         dirs.sort()
@@ -140,10 +231,17 @@ def walk_regular_files(top: str, skipped: SkippedEntries,
             prefix = [] if here is None else here[:-1]
             dirs[:] = [name for name in dirs
                        if not prefix + [(1, name)] < after[:depth + 1]]
+        entered = []
         for name in dirs:
             path = os.path.join(root, name)
             if os.path.islink(path):
                 skipped.record(path, "symlink")
+            elif table is not None and table.is_mount_point(
+                    os.path.join(real_top, os.path.relpath(path, top))):
+                skipped.record_mount_point(path)
+            else:
+                entered.append(name)
+        dirs[:] = entered
         for name in sorted(files):
             path = os.path.join(root, name)
             if after is not None:
