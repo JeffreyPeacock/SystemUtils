@@ -1961,3 +1961,51 @@ on another moved path. Exit 3 on a conflict or a file problem.
   made one. The action relies on the dry run and the single transaction.
 
 **Related issues:** #137, #96, #121, #123, #124
+
+---
+
+## scan reads filter rules as rsync's walk does (#109)
+
+**The problem.** `scan` indexed every regular file under the paths it was
+given. Some trees hold files that must never be indexed: a browser profile's
+site storage changes all day, so a full verify of a 16 M row database found
+thousands of rows that no longer matched, all of them such state. A wrapper
+could leave out only a whole top-level directory, and the downstream need was
+finer: index an application's settings files and nothing else in its tree.
+
+**The decision.** `scan` takes the filter options of #108 (`--filter`,
+`--exclude`, `--include`, `--filter-from`), with the same parser and pattern
+syntax, but it reads the rules in a different way (owner, 2026-12-11).
+`WalkFilter` tests them as rsync does during its walk: a directory is tested
+on its own path when the walk reaches it, and a `-` match keeps the walk out
+of it; a file is tested on its own path. A rule that matches a directory does
+not decide the files below it. So the downstream shape works as written:
+
+    + /<home>/<app>/<profiles>/profiles.ini
+    + /<home>/<app>/<profiles>/*/prefs.js
+    + */
+    - /<home>/<app>/**
+
+`+ */` lets the walk enter every directory, the `+` file rules keep the
+settings files, and the closing `-` leaves out every other file.
+
+Only `-` and `+` rules: `scan` removes no file, so `P` and `R` exit 1 before
+the run header. The path given and a file named on the command line are not
+tested. The rows already recorded under an excluded path are left in the
+database and counted in the summary (owner, 2026-12-11), so a mistyped rule
+cannot delete a tree of rows. `audit-db` does not remove them either, because
+the files still exist; `remove-record --regex` removes them on purpose.
+
+**What was ruled out.**
+
+- *One matcher for both actions.* The ticket first asked for it. Under the
+  #108 matcher the first rule that matches the file or any directory above it
+  decides, so `+ */` matches every directory and keeps every file: the
+  downstream rules would have indexed the whole application tree. The owner
+  kept #108 unchanged for `report-duplicates`, whose `R /b/Disc2/` before
+  `P VIDEO_RM/` example depends on rule order, and gave `scan` the rsync
+  reading. The manual says the same rule file is read two ways.
+- *Deleting the rows of excluded paths, as `--min-size` does.* A wrong rule
+  would delete rows that come back only with a full rehash.
+
+**Related issues:** #109, #108, #120
