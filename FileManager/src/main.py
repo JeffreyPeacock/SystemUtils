@@ -91,7 +91,11 @@ def usage():
                             unchanged by bit rot. Never writes to the database.
                             Scope a long run with --prefix. Exits 4 on a
                             mismatch.
-        report-duplicate-sizes Report the total size of duplicate files.
+        report-duplicate-sizes
+                            Report how many duplicate copies are recorded
+                            (every file of a group but one) and the bytes
+                            removing them would reclaim. Applies no keep
+                            rule, filter or --min-size.
         report-prefix-count Report the number of files that match a given prefix.
         report-verify-status
                             How much of the database was verified, and when:

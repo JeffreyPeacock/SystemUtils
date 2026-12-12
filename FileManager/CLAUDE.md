@@ -99,7 +99,7 @@ any file under `dist/` changed.
 
 ## Testing
 
-**849 tests across 47 modules, all passing, no xfails** (in a fresh clone and in CI; `tests/test_script_conventions.py` collects 2 more for the gitignored `cmpdirs.sh` and 3 for `fm-local.sh`). Coverage is on by default
+**852 tests across 47 modules, all passing, no xfails** (in a fresh clone and in CI; `tests/test_script_conventions.py` collects 2 more for the gitignored `cmpdirs.sh` and 3 for `fm-local.sh`). Coverage is on by default
 via `pytest.ini` (`--cov=src --cov-branch`), writes `coverage.xml` and
 `test-results.xml`, and enforces `--cov-fail-under=99` against a measured
 **99.89%** combined line+branch coverage.

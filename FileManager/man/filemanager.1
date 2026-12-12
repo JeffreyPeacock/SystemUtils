@@ -367,7 +367,21 @@ since the run started.
 and 4 wins over 3, which wins over 6.
 .TP
 .B report\-duplicate\-sizes
-Print the total size occupied by duplicate files.
+Print how many duplicate copies are recorded and the space that removing them
+would reclaim.
+A group is the set of files that share one checksum, and its copies are every
+file of the group but one.
+The report prints the number of groups, the number of copies, the reclaimable
+size in bytes and in MiB, GiB or TiB, and how many of the copies are empty
+files.
+If some copies have no recorded size, a last line says how many; their bytes
+are not in the total.
+A row with no checksum is in no group.
+The report applies no keep rule, filter or
+.BR \-\-min\-size :
+it is the most that a removal script from
+.B report\-duplicates
+can remove.
 .TP
 .BI report\-prefix\-count " \fB\-\-prefix\fP prefix"
 Print how many recorded paths begin with

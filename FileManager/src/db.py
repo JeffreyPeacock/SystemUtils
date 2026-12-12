@@ -1028,7 +1028,13 @@ def duplicate_group_sizes(db_path):
     """One (size, count) row per duplicated checksum.
 
     MIN(size) rather than size: files sharing an MD5 have the same length, so
-    the aggregate picks the one value the group has.
+    the aggregate picks the one value the group has. It is NULL only when no
+    row of the group has a recorded size.
+
+    A row with no checksum is in no group. GROUP BY puts every NULL md5sum in
+    one group, which counted rows that were never hashed as copies of each
+    other. The removal script never grouped them (`md5sum IN (...)` is never
+    true for NULL), so the two reports disagreed.
 
     Args:
         db_path (str): The path to the database file.
@@ -1040,6 +1046,7 @@ def duplicate_group_sizes(db_path):
         db_path,
         '''
         SELECT MIN(size), COUNT(*) FROM files
+        WHERE md5sum IS NOT NULL
         GROUP BY md5sum HAVING COUNT(*) > 1
         ''',
         description="read duplicate group sizes",
