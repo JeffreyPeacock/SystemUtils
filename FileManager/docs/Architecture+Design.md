@@ -1876,3 +1876,39 @@ columns are not `files.path`, so #83 is not changed.
 
 **Related issues:** #124, #119, #121, #122, #123, #83
 
+
+---
+
+## report-duplicate-sizes counts the copies, and the removal script ends with the same totals (#134)
+
+**The problem.** `report-duplicate-sizes` printed one figure, the reclaimable
+size rounded to MB, GB or TB, in units of 1024 that it named as units of 1000.
+It did not say how many duplicate files there are. Its query grouped by
+`md5sum`, and GROUP BY puts every NULL `md5sum` in one group, so rows that
+were never hashed were counted as copies of each other. The removal script
+from `report-duplicates` never grouped them, because `md5sum IN (...)` is
+never true for NULL, so the two reports disagreed.
+
+**The decision.**
+
+- The report gives the number of groups, the number of copies (every file of
+  a group but one), the reclaimable bytes exactly and in MiB, GiB or TiB, the
+  number of copies that are empty files, and, when it is not zero, the number
+  of copies with no recorded size. A row with no checksum is in no group.
+- The report applies no keep rule, filter, `--prefix` or `--min-size`. It is
+  the most that a removal script can remove. `--min-size` is neither required
+  nor accepted (owner, 2026-12-11). The empty-copies line gives the number that
+  `--min-size 1` would leave out, so the report needs no option.
+- The removal script ends with the same lines, each a comment (owner,
+  2026-12-11), after its own summary line, which counts only what that script
+  removes. The two can differ, and the manual says so.
+- `duplicate_size_lines` in `src/reporting.py` builds the lines once, for both.
+
+**What was ruled out.**
+
+- *Requiring `--min-size`, as the six actions of #104 do.* The owner decided
+  against it. An empty copy adds no bytes, and its own line gives the count.
+- *A `--summary` option on `report-duplicates`.* The owner chose to extend
+  `report-duplicate-sizes` and to add its lines to the end of the script.
+
+**Related issues:** #134, #4, #22, #104
