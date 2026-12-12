@@ -54,6 +54,8 @@ python src/main.py --db-path /path/to/db.db verify-db --prefix /mnt/backup
 # Remove records. LITERAL by default; --regex matches the WHOLE path.
 python src/main.py --db-path /path/to/db.db remove-record /exact/path
 python src/main.py --db-path /path/to/db.db remove-record '/a/b/.*' --regex
+# Rewrite the paths of a tree that moved (#137). Reports only; --apply writes.
+python src/main.py --db-path /path/to/db.db move-tree --from /mnt/old/tree --to /mnt/new/tree
 
 # report-duplicates prints a bash REMOVAL SCRIPT (#89): read it, then run it.
 python src/main.py --db-path /path/to/db.db --min-size 1 report-duplicates \
@@ -99,10 +101,10 @@ any file under `dist/` changed.
 
 ## Testing
 
-**853 tests across 47 modules, all passing, no xfails** (in a fresh clone and in CI; `tests/test_script_conventions.py` collects 2 more for the gitignored `cmpdirs.sh` and 3 for `fm-local.sh`). Coverage is on by default
+**885 tests across 48 modules, all passing, no xfails** (in a fresh clone and in CI; `tests/test_script_conventions.py` collects 2 more for the gitignored `cmpdirs.sh` and 3 for `fm-local.sh`). Coverage is on by default
 via `pytest.ini` (`--cov=src --cov-branch`), writes `coverage.xml` and
 `test-results.xml`, and enforces `--cov-fail-under=99` against a measured
-**99.89%** combined line+branch coverage.
+**99.90%** combined line+branch coverage.
 
 Per-module figures live in `.coverage-summary.md`, regenerated every run and
 committed — read that rather than duplicating a table here. The statements
@@ -213,6 +215,7 @@ rewritten the same day when #6 and #7 landed.
 - **`audit-db` removes rows that are not regular files, and an `lstat` error is a failure, not a deletion** (#74). Such rows (`not regular` in the summary) were left by versions that followed symlinks. The audit used `os.path.exists`, which returns False for *any* error — so a row under a directory the auditor could not search was removed as deleted. Now only `FileNotFoundError`/`NotADirectoryError` count as missing; anything else is counted as failed, the row is kept, and the audit exits 3. `verify-db` never writes, so it reports such a row as unreadable and names `audit-db`.
 - **`--use-gui` no longer exists, and passing it is a hard failure.** The GUI left this project in #51, so `report-duplicates --use-gui` is an argparse rejection — exit code 2, no report produced. Any wrapper, cron entry or shell history carrying the flag stops working rather than quietly ignoring it, which is the intended direction: a scan that silently dropped the flag would look like it had run normally. The replacement is a separate application (#53).
 - **`--min-duplicates` counts copies, and its default is 2.** `find_duplicates_with_min_count` compares with `>=`, so 2 means "a file and at least one other like it". Until #6 the comparison was `>` with a default of 1: the same output, reached by an argument that meant one less than it said, so `--min-duplicates 3` returned groups of four.
+- **`move-tree` rewrites only `path`, and keeps `last_verified`** (#137). The schema trigger clears `last_verified` on a path change, so `db.move_tree` saves it and writes it back in the same transaction (an update of `last_verified` alone does not fire the trigger). The match is `substr(path, 1, n) = prefix || '/'`, never `LIKE` (#96). It reports only unless `--apply` is given; it `lstat`s each new path and lists every problem but moves the rows anyway (owner, 2026-12-11), and a new path already recorded stops the move. `scan_state` and `runs` keep the old paths. Exit 3 on a conflict or a file problem. `tests/test_move_tree.py`; each guard was removed and seen to fail.
 - **Record removal is two functions in `db.py`, named apart.** `remove_record_by_path` takes one exact path; `remove_records_by_regex` takes a pattern matched against the whole path. Until #7 both were called `remove_record`, in different modules, with opposite behaviour. `tests/test_removal_function_names.py` fails if any module under `src/` reintroduces the bare name.
 - **`scan-unique-files` writes into the directory it scans.** It appends a `.processed_files.txt` resume log at the root of the target directory and reads it back on the next run. Delete it to force a full recheck. Because the log lands *inside* the scanned tree, the next `os.walk` finds it and checks it like any other file — so a second run over an unchanged tree reports exactly one file: the log.
 - **`is_file_unique` raises rather than answering when it cannot tell.** `UniquenessUnknown` — not `False`, which is a verdict meaning *not unique*, and not a falsy sentinel any caller would reproduce the bug with (#41). `scan-unique-files` logs such files as `unreadable` in the resume log, leaves them out of both lists, warns how many, and **re-checks them next run**: a verdict is final, "could not check" is not.

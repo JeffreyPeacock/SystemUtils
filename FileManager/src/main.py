@@ -43,6 +43,7 @@ from src.removal import (
     filtered_groups, group_lines, script_closing, script_preamble,
 )
 from src.removed_log import audit_removed_log
+from src.move_tree import option_problem as move_tree_problem, run_move_tree
 from src.run_control import (
     RunControl, format_duration, parse_duration, stop_on_signals,
 )
@@ -67,6 +68,7 @@ def usage():
         [--prune-missing-dirs] [--keep-path-prefix <prefix,...>]
         [--filter <rule>] [--exclude <pattern>] [--include <pattern>]
         [--filter-from <file>] [--removed-log <file>]
+        [--from <prefix>] [--to <prefix>] [--apply]
 
     Actions:
         scan                Scan a comma-separated list of directories or files.
@@ -110,6 +112,17 @@ def usage():
         remove-record       Remove the record for exactly the specified path.
                             With --regex, <path> is instead a regular expression
                             matched against the WHOLE path.
+        move-tree           Move the recorded paths of a tree: every path under
+                            --from/ starts with --to/ instead, and nothing
+                            else in the row changes, so nothing is rehashed.
+                            For a tree that moved to another volume, or a
+                            mount point that moved. Only reports unless
+                            --apply is given. Checks each new path (a regular
+                            file with the recorded size and mtime) and lists
+                            every problem, but moves the rows anyway. A new
+                            path that is already recorded stops the move.
+                            Keeps last_verified. Exits 3 on a conflict or a
+                            file problem.
         compare-directories Compare two directories and report unique files.
         get-file-info       Get information of a file from the database.
         scan-unique-files   Scan a directory and report unique files.
@@ -125,6 +138,9 @@ def usage():
                             read part of what it was asked to read. Some files
                             were recorded or checked and some were not; the
                             counts and the failed paths are on stdout.
+                            move-tree: a new path is already recorded, so
+                            nothing moved, or a new path is missing or not
+                            the recorded file.
         4                   verify-db found a recorded file whose contents no
                             longer match its stored checksum. Not 3: 3 means
                             part of the answer is unknown, 4 means the answer is
@@ -181,6 +197,10 @@ def usage():
         --regex             Treat remove-record's <path> as a regex matched against
                             the whole path. Without it the path is taken literally.
         --dry-run           audit-db only: report what would change, change nothing.
+        --from, --to        move-tree only: the old and the new path of the tree,
+                            absolute, with no trailing /.
+        --apply             move-tree only: move the rows. Without it,
+                            move-tree only reports.
         --prune-missing-dirs
                             audit-db only: also remove rows whose parent directory
                             is gone. Off by default, because that is what an
@@ -248,6 +268,8 @@ def usage():
         python main.py --db-path /path/to/db --depth 2 report-verify-status
         python main.py remove-record /path/to/file --db-path /path/to/db
         python main.py remove-record '/path/to/dir/.*' --regex --db-path /path/to/db
+        python main.py --db-path /path/to/db move-tree --from /mnt/old/tree --to /mnt/new/tree
+        python main.py --db-path /path/to/db move-tree --from /mnt/old/tree --to /mnt/new/tree --apply
         python main.py compare-directories --dirA /path/to/dirA --dirB /path/to/dirB --min-size 1
         python main.py get-file-info /path/to/file --db-path /path/to/db
         python main.py scan-unique-files /path/to/dir --db-path /path/to/db --min-size 1
@@ -389,6 +411,22 @@ def _report_option_problem(args):
         if value < 1:
             return f"{flag} must be 1 or more; got {value}"
     return None
+
+
+def _move_tree_option_problem(args):
+    """An error message for --from, --to and --apply, or None (#137).
+
+    Refused by every other action: an option that is accepted and ignored
+    looks as if it had an effect.
+    """
+    if args.action != 'move-tree':
+        for flag, given in (('--from', args.from_prefix is not None),
+                            ('--to', args.to_prefix is not None),
+                            ('--apply', args.apply)):
+            if given:
+                return f"{flag} applies only to move-tree"
+        return None
+    return move_tree_problem(args.from_prefix, args.to_prefix)
 
 
 def _ended_as(tally):
@@ -816,8 +854,8 @@ def main():
             'audit-db', 'verify-db',
             'report-duplicate-sizes', 'report-prefix-count',
             'report-files-for-prefix', 'report-verify-status',
-            'remove-record', 'compare-directories', 'get-file-info',
-            'scan-unique-files', 'help'
+            'remove-record', 'move-tree', 'compare-directories',
+            'get-file-info', 'scan-unique-files', 'help'
         ],
         help='Action to perform'
     )
@@ -889,6 +927,15 @@ def main():
         '--regex', action='store_true',
         help="Treat remove-record's path as a regex matched against the whole path"
     )
+    parser.add_argument(
+        '--from', dest='from_prefix',
+        help='move-tree only: the path of the tree as it is recorded')
+    parser.add_argument(
+        '--to', dest='to_prefix',
+        help='move-tree only: the path the tree has now')
+    parser.add_argument(
+        '--apply', action='store_true',
+        help='move-tree only: move the rows; without it move-tree only reports')
     # Add the --exclude-prefix argument to the parser
     parser.add_argument(
         '--exclude-prefix',
@@ -952,6 +999,12 @@ def main():
         return 1
 
     problem = _report_option_problem(args)
+    if problem:
+        print(f"Error: {problem}")
+        usage()
+        return 1
+
+    problem = _move_tree_option_problem(args)
     if problem:
         print(f"Error: {problem}")
         usage()
@@ -1132,6 +1185,15 @@ def main():
                 print(f"Removed the record for '{args.path}'.")
             else:
                 print(f"No record found for '{args.path}'. Nothing removed.")
+    elif args.action == 'move-tree':
+        report_settings('move-tree', [
+            ('db_path', db_path, _origin('--db-path')),
+            ('from', args.from_prefix, 'set'),
+            ('to', args.to_prefix, 'set'),
+            ('apply', args.apply, _origin('--apply')),
+        ])
+        return run_move_tree(db_path, args.from_prefix, args.to_prefix,
+                             args.apply)
     elif args.action == 'compare-directories':
         compare_directories(args.dirA, args.dirB, min_size)
     elif args.action == 'get-file-info':

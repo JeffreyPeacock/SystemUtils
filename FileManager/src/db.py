@@ -910,6 +910,81 @@ def remove_records_by_regex(db_path, regex_pattern):
 
     return with_connection(db_path, work, commit=True,
                            description=f"remove records matching '{regex_pattern}'")
+
+
+# The rows of a tree: the path starts with the prefix and then "/" (#137).
+# substr, not LIKE: `_` and `%` are wildcards in LIKE and it ignores case (#96).
+# The "/" keeps `/a/Video` from matching `/a/VideoX`.
+_UNDER = "substr(path, 1, ?) = ?"
+
+
+def _under(prefix):
+    return (len(prefix) + 1, prefix + "/")
+
+
+def tree_rows(db_path, prefix):
+    """(id, path, size, last_modified) of every row under `prefix`/ (#137)."""
+    return _read_all(
+        db_path,
+        f"SELECT id, path, size, last_modified FROM files WHERE {_UNDER} "
+        "ORDER BY path",
+        _under(prefix), description=f"read the rows under {prefix}")
+
+
+def _move_conflicts(conn, old, new):
+    """The new paths of a move that are already recorded."""
+    return [path for (path,) in conn.execute(
+        f"SELECT moved.path FROM files AS a "
+        f"JOIN files AS moved ON moved.path = ? || substr(a.path, ?) "
+        f"WHERE substr(a.path, 1, ?) = ? ORDER BY moved.path",
+        (new, len(old) + 1) + _under(old))]
+
+
+def move_tree_conflicts(db_path, old, new):
+    """The paths that `move_tree(db_path, old, new)` would write and that are
+    already recorded, in path order. `path` is UNIQUE, so any one of them
+    stops the move (#137)."""
+    return with_connection(
+        db_path, lambda conn: _move_conflicts(conn, old, new),
+        description=f"look for conflicts under {new}")
+
+
+def move_tree(db_path, old, new):
+    """Replace the leading `old` of every path under `old`/ with `new`, in one
+    transaction, and change nothing else in the row (#137).
+
+    The schema trigger `last_verified_on_change` sets `last_verified` to NULL
+    when `path` changes. A move does not change the contents, so the old value
+    is written back after the move (owner, 2026-12-11). An update of
+    `last_verified` alone does not fire the trigger.
+
+    The conflict check runs again inside the transaction, so a row recorded
+    since the caller's own check cannot make the move fail halfway.
+
+    Returns:
+        tuple: (number of rows moved, the conflicting paths). When there is a
+            conflict, nothing is moved and the number is 0.
+    """
+    def work(conn):
+        conn.execute("BEGIN IMMEDIATE")
+        conflicts = _move_conflicts(conn, old, new)
+        if conflicts:
+            conn.rollback()
+            return 0, conflicts
+        kept = conn.execute(
+            f"SELECT id, last_verified FROM files WHERE {_UNDER} "
+            "AND last_verified IS NOT NULL", _under(old)).fetchall()
+        moved = conn.execute(
+            f"UPDATE files SET path = ? || substr(path, ?) WHERE {_UNDER}",
+            (new, len(old) + 1) + _under(old)).rowcount
+        conn.executemany("UPDATE files SET last_verified = ? WHERE id = ?",
+                         [(value, row_id) for row_id, value in kept])
+        return moved, []
+
+    return with_connection(db_path, work, commit=True,
+                           description=f"move the rows under {old} to {new}")
+
+
 def get_md5_by_path(db_path, file_path):
     """
     Retrieve the MD5 checksum of a file from the database.
