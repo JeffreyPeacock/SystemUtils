@@ -47,6 +47,7 @@ filemanager \- index files by MD5 checksum and report duplicates across filesyst
 .OP \-\-from prefix
 .OP \-\-to prefix
 .OP \-\-apply
+.OP \-\-cross\-mounts
 .YS
 .
 .SH DESCRIPTION
@@ -753,6 +754,13 @@ Without it,
 .B move\-tree
 only reports.
 .TP
+.B \-\-cross\-mounts
+.BR scan ", " scan\-dir\-report ", " scan\-unique\-files " and " compare\-directories
+only: enter the mount points below the paths given.
+See
+.B Mount points
+below.
+.TP
 .B \-\-prune\-missing\-dirs
 .B audit\-db
 only: also remove rows whose parent directory is gone.
@@ -814,6 +822,11 @@ database does not exist, is not a directory, cannot be written when the database
 file has to be created, or cannot be checked at all (#69).
 Or the database's schema version is newer than this build knows, or older and
 this user cannot write the database to migrate it (#121).
+Or an action that walks a tree cannot read the mount table
+.B /proc/self/mountinfo
+and
+.B \-\-cross\-mounts
+was not given (#133).
 .B Nothing was read or recorded.
 The message names the directory, or each condition that blocks the migration.
 Not 1: the argument was well formed.
@@ -1279,6 +1292,30 @@ is not bounded: it materialises every row it will check before it starts, on the
 1.3\ GiB for 5.6\ million rows; see
 .BR BUGS .
 .
+.SS Mount points
+A walk stays on the filesystem of each path it is given.
+.BR scan ,
+.BR scan\-dir\-report ,
+.B scan\-unique\-files
+and
+.B compare\-directories
+do not enter a directory below that path if the mount table
+.B /proc/self/mountinfo
+lists it as a mount point, a bind mount included.
+The table is read once, at the start of the run, so a mount made during the
+run is not seen.
+The path given is walked even if it is a mount point.
+A btrfs subvolume that is not mounted has a device number of its own, but it is
+not a mount point, so the walk enters it.
+.PP
+The summary lists every mount point that the walk did not enter.
+That does not change the exit status.
+.B \-\-cross\-mounts
+enters them.
+If the mount table cannot be read, the run exits 5 before it walks, because it
+cannot tell a mount point from a directory.
+.B \-\-cross\-mounts
+does not read the table.
 .SS Database placement
 Keep the database off the trees being scanned, and on an SSD if there is one.
 A scan opens a connection per file and commits one transaction per recorded

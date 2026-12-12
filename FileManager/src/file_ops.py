@@ -179,6 +179,9 @@ class ScanTally:
         not_regular = self.not_regular.summary_line()
         if not_regular:
             lines.append(not_regular)
+        mounts = self.not_regular.mount_line()
+        if mounts:
+            lines.append(mounts)
         # A name that is not valid UTF-8 fails before it is read: neither print()
         # nor sqlite3 can encode it (#82, #83). The operator's fix is to rename
         # it, so those names get their own list, in a form `mv` accepts, and

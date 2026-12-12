@@ -1547,6 +1547,9 @@ def scan_and_report_unique_files(directory, db_path, num_threads=4, min_size=0):
     not_regular = skipped.summary_line()
     if not_regular:
         logging.warning(f"{not_regular} -- in neither list")
+    mounts = skipped.mount_line()
+    if mounts:
+        print(f"{mounts} -- in neither list")
     if unreadable_files:
         # Said out loud, because the answer for these files is "we do not know"
         # and the caller is about to treat the returned list as complete.

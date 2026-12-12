@@ -43,6 +43,7 @@ from src.removal import (
     filtered_groups, group_lines, script_closing, script_preamble,
 )
 from src.removed_log import audit_removed_log
+from src.regular_files import MOUNT_TABLE, MountTable, cross_mounts, stay_on_filesystem
 from src.move_tree import option_problem as move_tree_problem, run_move_tree
 from src.run_control import (
     RunControl, format_duration, parse_duration, stop_on_signals,
@@ -68,7 +69,7 @@ def usage():
         [--prune-missing-dirs] [--keep-path-prefix <prefix,...>]
         [--filter <rule>] [--exclude <pattern>] [--include <pattern>]
         [--filter-from <file>] [--removed-log <file>]
-        [--from <prefix>] [--to <prefix>] [--apply]
+        [--from <prefix>] [--to <prefix>] [--apply] [--cross-mounts]
 
     Actions:
         scan                Scan a comma-separated list of directories or files.
@@ -197,6 +198,12 @@ def usage():
         --regex             Treat remove-record's <path> as a regex matched against
                             the whole path. Without it the path is taken literally.
         --dry-run           audit-db only: report what would change, change nothing.
+        --cross-mounts      scan, scan-dir-report, scan-unique-files and
+                            compare-directories: enter the mount points below
+                            the paths given. Without it a walk stays on the
+                            filesystem of each path, lists every mount point
+                            it did not enter, and reads /proc/self/mountinfo
+                            to find them; a run that cannot read it exits 5.
         --from, --to        move-tree only: the old and the new path of the tree,
                             absolute, with no trailing /.
         --apply             move-tree only: move the rows. Without it,
@@ -411,6 +418,12 @@ def _report_option_problem(args):
         if value < 1:
             return f"{flag} must be 1 or more; got {value}"
     return None
+
+
+# The actions that walk a tree (#133). Each stays on the filesystem of each
+# path it is given unless --cross-mounts is given.
+WALK_ACTIONS = ('scan', 'scan-dir-report', 'scan-unique-files',
+                'compare-directories')
 
 
 def _move_tree_option_problem(args):
@@ -934,6 +947,9 @@ def main():
         '--to', dest='to_prefix',
         help='move-tree only: the path the tree has now')
     parser.add_argument(
+        '--cross-mounts', action='store_true',
+        help='walks only: enter the mount points below the paths given')
+    parser.add_argument(
         '--apply', action='store_true',
         help='move-tree only: move the rows; without it move-tree only reports')
     # Add the --exclude-prefix argument to the parser
@@ -1004,6 +1020,12 @@ def main():
         usage()
         return 1
 
+    if args.cross_mounts and args.action not in WALK_ACTIONS:
+        print(f"Error: --cross-mounts applies only to "
+              f"{', '.join(WALK_ACTIONS)}")
+        usage()
+        return 1
+
     problem = _move_tree_option_problem(args)
     if problem:
         print(f"Error: {problem}")
@@ -1062,6 +1084,20 @@ def main():
             print(f"{'# ' if script else ''}{'Error: ' if number == 0 else ''}"
                   f"{line}")
         return EXIT_ENVIRONMENT
+
+    # #133: a walk that cannot read the mount table cannot tell a mount point
+    # from a directory, so it does not start. Read once, for every walk.
+    if args.action in WALK_ACTIONS:
+        if args.cross_mounts:
+            cross_mounts()
+        else:
+            try:
+                stay_on_filesystem(MountTable.read())
+            except OSError as exc:
+                print(f"Error: cannot read the mount table {MOUNT_TABLE}: "
+                      f"{exc}. Without it a walk cannot find the mount points "
+                      f"it must not enter. --cross-mounts walks without it.")
+                return EXIT_ENVIRONMENT
 
     if args.action == 'scan':
         paths = [path.strip() for path in args.path.split(',')] if args.path else []
