@@ -28,7 +28,7 @@ from src.file_ops import (
     scan, check_file, process_file, ScanTally, verify_db,
 )
 from src.reporting import (
-    scan_dir_report, report_duplicate_sizes,
+    scan_dir_report, report_duplicate_sizes, duplicate_size_lines,
     report_prefix_count, compare_directories,
     # Hoisted out of the report-files-for-prefix arm to satisfy #54
     # requirement 7: the zip importer reopens the archive by its path, so an
@@ -639,6 +639,13 @@ def _print_removal_script(db_path, min_duplicates, prefix, keep_prefixes,
                 print(line)
     for line in script_closing(tally):
         print(line)
+    # The whole database, as report-duplicate-sizes gives it (#134). Comments,
+    # after the last command, so running the script cannot reach them.
+    print("#")
+    print("# report-duplicate-sizes, the whole database (no keep rule, filter, "
+          "--prefix or --min-size):")
+    for line in duplicate_size_lines(db_path):
+        print(f"# {line}")
 
 
 def _print_filter_header(rules, filters, protect_mode):

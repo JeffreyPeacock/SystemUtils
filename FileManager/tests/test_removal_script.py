@@ -216,6 +216,33 @@ def test_the_summary_counts_the_groups_and_the_bytes(run_cli, tmp_path, db_path)
             "bytes freed: 114") in result.stdout
 
 
+def test_the_script_ends_with_the_database_totals_as_comments(run_cli, tmp_path,
+                                                             db_path):
+    """#134: the last lines are report-duplicate-sizes for the whole
+    database, each a comment. --prefix leaves the pair out of the script's
+    groups, and the totals still count it, because they are the database's.
+    The script still runs and exits 0."""
+    keep, copy = _pair(tmp_path / "t", "a.bin", b"x" * 100)
+    empty_a, empty_b = _pair(tmp_path / "e", "z.bin", b"")
+    _record(db_path, keep, copy, empty_a, empty_b)
+
+    result, script = _write_script(run_cli, tmp_path, db_path,
+                                   "--prefix", str(tmp_path / "e"))
+
+    lines = result.stdout.splitlines()
+    assert lines[-6:] == [
+        "#",
+        "# report-duplicate-sizes, the whole database (no keep rule, filter, "
+        "--prefix or --min-size):",
+        "# duplicate groups : 2 (checksums held by two or more files)",
+        "# duplicate copies : 2 (every file of a group but one)",
+        "# reclaimable      : 100 bytes (0.00 MiB), if every copy is removed",
+        "# empty copies     : 1 of the copies are empty files, 0 bytes "
+        "(report-duplicates --min-size 1 leaves them out)",
+    ]
+    assert _run(script).returncode == 0
+
+
 def test_min_duplicates_and_prefix_still_select_the_groups(run_cli, tmp_path,
                                                            db_path):
     keep, copy = _pair(tmp_path / "t", "pair.bin", b"pair")

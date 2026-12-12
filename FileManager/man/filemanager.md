@@ -156,6 +156,11 @@ require *path*. The six actions that compare checksums, which are **scan**,
   group or a copy.** Its standard output holds only the `removed '...'` lines of **rm
   -v**. The script sets **LC_ALL=C**, so that output has the same form on every machine.
 
+  The script ends with two summaries, as comments. The first counts this script: its
+  groups, the files it keeps and removes, and the bytes it frees. The second is the
+  output of **report-duplicate-sizes** for the whole database, with no keep rule,
+  filter, **--prefix** or **--min-size**, so the two can differ.
+
 - **audit-db**
 
   Re-verify every recorded path: drop rows for files that no longer exist, rehash those

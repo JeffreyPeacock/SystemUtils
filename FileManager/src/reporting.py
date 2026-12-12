@@ -171,10 +171,16 @@ def report_duplicate_sizes(db_path):
     Args:
         db_path (str): The path to the database file.
     """
+    for line in duplicate_size_lines(db_path):
+        print(line)
+
+
+def duplicate_size_lines(db_path):
+    """The lines of `report_duplicate_sizes`, for that action and for the end
+    of the removal script, which prints each one as a comment (#134)."""
     groups = duplicate_group_sizes(db_path)
     if not groups:
-        print("No duplicate files found.")
-        return
+        return ["No duplicate files found."]
 
     copies = sum(count - 1 for _size, count in groups)
     empty = sum(count - 1 for size, count in groups if size == 0)
@@ -182,16 +188,19 @@ def report_duplicate_sizes(db_path):
     reclaimable = sum(size * (count - 1) for size, count in groups
                       if size is not None)
 
-    print(f"duplicate groups : {len(groups):,} "
-          f"(checksums held by two or more files)")
-    print(f"duplicate copies : {copies:,} (every file of a group but one)")
-    print(f"reclaimable      : {reclaimable:,} bytes ({_binary_size(reclaimable)}), "
-          f"if every copy is removed")
-    print(f"empty copies     : {empty:,} of the copies are empty files, 0 bytes "
-          f"(report-duplicates --min-size 1 leaves them out)")
+    lines = [
+        f"duplicate groups : {len(groups):,} "
+        f"(checksums held by two or more files)",
+        f"duplicate copies : {copies:,} (every file of a group but one)",
+        f"reclaimable      : {reclaimable:,} bytes ({_binary_size(reclaimable)}), "
+        f"if every copy is removed",
+        f"empty copies     : {empty:,} of the copies are empty files, 0 bytes "
+        f"(report-duplicates --min-size 1 leaves them out)",
+    ]
     if unknown:
-        print(f"size unknown     : {unknown:,} of the copies have no recorded "
-              f"size; their bytes are not in the total")
+        lines.append(f"size unknown     : {unknown:,} of the copies have no "
+                     f"recorded size; their bytes are not in the total")
+    return lines
 
 
 def _binary_size(size):

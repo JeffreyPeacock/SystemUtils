@@ -267,6 +267,17 @@ lines of
 The script sets
 .BR LC_ALL=C ,
 so that output has the same form on every machine.
+.IP
+The script ends with two summaries, as comments.
+The first counts this script: its groups, the files it keeps and removes, and
+the bytes it frees.
+The second is the output of
+.B report\-duplicate\-sizes
+for the whole database, with no keep rule, filter,
+.B \-\-prefix
+or
+.BR \-\-min\-size ,
+so the two can differ.
 .TP
 .B audit\-db
 Re-verify every recorded path: drop rows for files that no longer exist, rehash
