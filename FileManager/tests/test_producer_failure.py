@@ -43,7 +43,8 @@ def _walk_that_stops_after_one(module, monkeypatch, tree):
     """Make the walk yield first.txt, then raise as if the producer broke."""
     first = str(tree / "first.txt")
 
-    def broken_walk(top, skipped, resume_after=None):
+    def broken_walk(top, skipped, resume_after=None, walk_filter=None,
+                    excluded=None):
         yield first
         raise RuntimeError("simulated walk failure")
 

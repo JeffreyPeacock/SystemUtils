@@ -9,8 +9,9 @@ table is replaced with one that lists a directory of the test tree.
 import pytest
 
 from src import db, regular_files
+from src.filter_rules import WalkFilter, parse_rules
 from src.regular_files import (
-    MountTable, SkippedEntries, cross_mounts, stay_on_filesystem,
+    ExcludedEntries, MountTable, SkippedEntries, cross_mounts, stay_on_filesystem,
     walk_regular_files,
 )
 
@@ -177,3 +178,18 @@ def test_cross_mounts_on_an_action_that_does_not_walk_exits_1(run_cli,
 
     assert result.exit_code == 1
     assert "--cross-mounts applies only to" in result.stdout
+
+
+def test_a_mount_point_a_filter_rule_excludes_is_counted_as_excluded(tree):
+    """The rule names the directory, so the scan counts its recorded rows
+    (#109) instead of listing it as a mount point (merge of #109 and #133)."""
+    stay_on_filesystem(MountTable({str(tree / "mnt")}))
+    skipped, excluded = SkippedEntries(), ExcludedEntries()
+
+    walked = set(walk_regular_files(
+        str(tree), skipped, walk_filter=WalkFilter(parse_rules(["- mnt/"])),
+        excluded=excluded))
+
+    assert walked == {str(tree / "here.txt")}
+    assert excluded.directories == [str(tree / "mnt")]
+    assert skipped.mount_points == []
