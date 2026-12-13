@@ -94,6 +94,9 @@ def get_files_with_md5(directory, min_size=0, below_min_size=None):
     not_regular = skipped.summary_line()
     if not_regular:
         logging.warning(f"{directory}: {not_regular}")
+    mounts = skipped.mount_line()
+    if mounts:
+        print(f"{directory}: {mounts}")
     return files_md5
 
 

@@ -121,6 +121,9 @@ def scan_dir_report(path, db_path, num_threads, min_size=0):
     not_regular = skipped.summary_line()
     if not_regular:
         logging.warning(not_regular)
+    mounts = skipped.mount_line()
+    if mounts:
+        print(mounts)
     if min_size > 0:
         print(f"{len(below_min_size)} file(s) smaller than {min_size} bytes "
               f"(--min-size) were not recorded or reported")
